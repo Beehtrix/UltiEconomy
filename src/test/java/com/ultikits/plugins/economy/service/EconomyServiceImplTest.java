@@ -20,6 +20,7 @@ import org.mockito.*;
 import org.mockito.junit.jupiter.MockitoExtension;
 
 import java.io.StringReader;
+import java.math.BigDecimal;
 import java.util.*;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -500,7 +501,7 @@ class EconomyServiceImplTest extends com.ultikits.plugins.economy.testsupport.Li
         @DisplayName("transfer applies transaction tax when TaxService present")
         void transferWithTax() throws Exception {
             TaxService taxService = mock(TaxService.class);
-            when(taxService.calculateTransactionTax(100.0)).thenReturn(5.0);
+            when(taxService.calculateTransactionTax(BigDecimal.valueOf(100.0))).thenReturn(BigDecimal.valueOf(5));
             service.setTaxService(taxService);
 
             PlayerAccountEntity sender = makeAccount(PLAYER_UUID, "Steve", 1000, 0);
@@ -525,7 +526,7 @@ class EconomyServiceImplTest extends com.ultikits.plugins.economy.testsupport.Li
         @DisplayName("transfer with currency applies transaction tax")
         void transferWithCurrencyTax() throws Exception {
             TaxService taxService = mock(TaxService.class);
-            when(taxService.calculateTransactionTax(200.0)).thenReturn(10.0);
+            when(taxService.calculateTransactionTax(BigDecimal.valueOf(200.0))).thenReturn(BigDecimal.valueOf(10));
             service.setTaxService(taxService);
 
             CurrencyBalanceEntity sender = CurrencyBalanceEntity.builder()
@@ -605,7 +606,7 @@ class EconomyServiceImplTest extends com.ultikits.plugins.economy.testsupport.Li
         @DisplayName("transfer still succeeds when the tax treasury deposit itself fails")
         void transferIgnoresTaxDepositFailure() throws Exception {
             TaxService taxService = mock(TaxService.class);
-            when(taxService.calculateTransactionTax(100.0)).thenReturn(5.0);
+            when(taxService.calculateTransactionTax(BigDecimal.valueOf(100.0))).thenReturn(BigDecimal.valueOf(5));
             doThrow(new IllegalAccessException("treasury closed")).when(taxService).depositToTreasury(anyDouble(), anyString());
             service.setTaxService(taxService);
 
@@ -709,7 +710,7 @@ class EconomyServiceImplTest extends com.ultikits.plugins.economy.testsupport.Li
         @DisplayName("transfer with currencyId still succeeds when the tax treasury deposit itself fails")
         void transferWithCurrencyIgnoresTaxDepositFailure() throws Exception {
             TaxService taxService = mock(TaxService.class);
-            when(taxService.calculateTransactionTax(200.0)).thenReturn(10.0);
+            when(taxService.calculateTransactionTax(BigDecimal.valueOf(200.0))).thenReturn(BigDecimal.valueOf(10));
             doThrow(new IllegalAccessException("treasury closed")).when(taxService).depositToTreasury(anyDouble(), anyString());
             service.setTaxService(taxService);
 

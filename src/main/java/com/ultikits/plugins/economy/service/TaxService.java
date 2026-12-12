@@ -8,6 +8,7 @@ import com.ultikits.ultitools.exceptions.ErrorCode;
 import com.ultikits.ultitools.interfaces.Cached;
 import com.ultikits.ultitools.interfaces.DataOperator;
 
+import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.UUID;
@@ -30,10 +31,18 @@ public class TaxService {
      * {@code /ul reload} that changes either one applies to the next transfer (UltiKits/UltiEconomy#16).
      */
     public double calculateTransactionTax(double amount) {
-        if (!config.isTaxEnabled() || !config.isTransactionTaxEnabled()) {
-            return 0.0;
+        if (!Double.isFinite(amount)) {
+            return config.isTaxEnabled() && config.isTransactionTaxEnabled()
+                    ? amount * config.getTransactionTaxRate() : 0.0;
         }
-        return amount * config.getTransactionTaxRate();
+        return calculateTransactionTax(BigDecimal.valueOf(amount)).doubleValue();
+    }
+
+    BigDecimal calculateTransactionTax(BigDecimal amount) {
+        if (!config.isTaxEnabled() || !config.isTransactionTaxEnabled()) {
+            return BigDecimal.ZERO;
+        }
+        return amount.multiply(BigDecimal.valueOf(config.getTransactionTaxRate()));
     }
 
     /** How many times one treasury change is attempted when another writer keeps changing the row. */

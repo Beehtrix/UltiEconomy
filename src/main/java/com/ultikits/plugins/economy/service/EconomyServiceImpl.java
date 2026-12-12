@@ -22,6 +22,7 @@ import com.ultikits.ultitools.interfaces.DataOperator;
 import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
 
+import java.math.BigDecimal;
 import java.text.DecimalFormat;
 import java.util.List;
 import java.util.UUID;
@@ -239,7 +240,7 @@ public class EconomyServiceImpl implements EconomyService {
                 return 0.0;
             }
         }
-        return taxService.calculateTransactionTax(amount);
+        return exactDouble(taxService.calculateTransactionTax(BigDecimal.valueOf(amount)));
     }
 
     @Override
@@ -259,6 +260,24 @@ public class EconomyServiceImpl implements EconomyService {
         return receipt;
     }
 
+    // Check the decimal values that round-trip through storage on every conditional-write attempt.
+    private static double transferCash(double cash, double delta) {
+        return exactDouble(BigDecimal.valueOf(cash).add(BigDecimal.valueOf(delta)));
+    }
+
+    private static double exactDouble(BigDecimal expected) {
+        double updated = expected.doubleValue();
+        // Let change() classify overflow and restore the row before any write.
+        if (Double.isFinite(updated) && BigDecimal.valueOf(updated).compareTo(expected) != 0) {
+            throw new InexactTransfer();
+        }
+        return updated;
+    }
+
+    private static final class InexactTransfer extends RuntimeException {
+        private static final long serialVersionUID = 1L;
+    }
+
     private TransferReceipt transferAccounts(UUID from, UUID to, double amount) {
         PlayerAccountEntity sender = getAccount(from);
         if (sender == null || sender.getCash() < amount) {
@@ -269,21 +288,21 @@ public class EconomyServiceImpl implements EconomyService {
             return TransferReceipt.refused();
         }
         double tax = transactionTax(from, amount);
-        double received = amount - tax;
+        double received = transferCash(amount, -tax);
         // Both conditional writes belong to one storage transaction (#44). A refused credit must
         // abort the callback, not return normally and commit the debit.
         PlayerAccountEntity debited = changeAccount(from, sender, s -> {
             if (s.getCash() < amount) {
                 return false;
             }
-            s.setCash(s.getCash() - amount);
+            s.setCash(transferCash(s.getCash(), -amount));
             return true;
         });
         if (debited == null) {
             return TransferReceipt.refused();
         }
         if (!credited(() -> changeAccount(to, receiver, r -> {
-            r.setCash(r.getCash() + received);
+            r.setCash(transferCash(r.getCash(), received));
             return true;
         }), true)) {
             throw new TransferAborted();
@@ -562,20 +581,20 @@ public class EconomyServiceImpl implements EconomyService {
             return TransferReceipt.refused();
         }
         double tax = transactionTax(from, amount);
-        double received = amount - tax;
+        double received = transferCash(amount, -tax);
         // The same transaction boundary as the primary wallet: no compensating third write.
         CurrencyBalanceEntity debited = changeBalance(from, currencyId, sender, s -> {
             if (s.getCash() < amount) {
                 return false;
             }
-            s.setCash(s.getCash() - amount);
+            s.setCash(transferCash(s.getCash(), -amount));
             return true;
         });
         if (debited == null) {
             return TransferReceipt.refused();
         }
         if (!credited(() -> changeBalance(to, currencyId, receiver, r -> {
-            r.setCash(r.getCash() + received);
+            r.setCash(transferCash(r.getCash(), received));
             return true;
         }), false)) {
             throw new TransferAborted();
@@ -699,6 +718,8 @@ public class EconomyServiceImpl implements EconomyService {
             DataOperator<T> operator, Supplier<TransferReceipt> transfer) {
         try {
             return operator.transaction((java.util.concurrent.Callable<TransferReceipt>) transfer::get);
+        } catch (InexactTransfer inexact) {
+            return TransferReceipt.inexact();
         } catch (TransferAborted aborted) {
             return TransferReceipt.creditFailed();
         } catch (RuntimeException failure) {
@@ -722,6 +743,8 @@ public class EconomyServiceImpl implements EconomyService {
     private boolean credited(Supplier<?> credit, boolean accountRow) {
         try {
             return credit.get() != null;
+        } catch (InexactTransfer inexact) {
+            throw inexact;
         } catch (RuntimeException e) {
             lastFailure.set(Failure.NONE);
             logWriteFailed(accountRow, Text.plain(String.valueOf(e.getMessage())));
