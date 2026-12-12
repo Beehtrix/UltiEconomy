@@ -25,7 +25,11 @@ public class PlayerJoinListener implements Listener {
     @EventHandler
     public void onPlayerJoin(PlayerJoinEvent event) {
         Player player = event.getPlayer();
-        economyService.getOrCreateAccount(player.getUniqueId(), player.getName());
+        try {
+            economyService.getOrCreateAccount(player.getUniqueId(), player.getName());
+        } catch (EconomyService.InvalidInitialCashException ignored) {
+            // The service logged the invalid setting. Other currencies have independent defaults.
+        }
 
         if (currencyManager != null) {
             String primaryId = currencyManager.getPrimaryCurrencyId();
@@ -35,8 +39,12 @@ public class PlayerJoinListener implements Listener {
                 if (primaryId.equals(currency.getId())) {
                     continue;
                 }
-                economyService.getOrCreateBalance(
-                        player.getUniqueId(), player.getName(), currency.getId());
+                try {
+                    economyService.getOrCreateBalance(
+                            player.getUniqueId(), player.getName(), currency.getId());
+                } catch (EconomyService.InvalidInitialCashException ignored) {
+                    // Only this currency is unavailable.
+                }
             }
         }
     }

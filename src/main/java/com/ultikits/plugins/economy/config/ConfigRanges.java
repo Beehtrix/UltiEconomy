@@ -42,8 +42,13 @@ public final class ConfigRanges {
      * @return the listener that re-checks after a reload, for the module to remove on unload
      */
     public static ConfigChangeListener watch(EconomyConfig config, PluginLogger logger, Messages messages) {
-        enforce(config, logger, messages);
-        ConfigChangeListener listener = changed -> enforce(config, logger, messages);
+        return watch(config, logger, messages, "primary");
+    }
+
+    public static ConfigChangeListener watch(EconomyConfig config, PluginLogger logger, Messages messages,
+                                             String primaryCurrencyId) {
+        enforce(config, logger, messages, primaryCurrencyId);
+        ConfigChangeListener listener = changed -> enforce(config, logger, messages, primaryCurrencyId);
         config.addChangeListener(listener);
         return listener;
     }
@@ -54,6 +59,15 @@ public final class ConfigRanges {
      * never uses it, and a save of the file writes back what the operator wrote.
      */
     static void enforce(EconomyConfig config, PluginLogger logger, Messages messages) {
+        enforce(config, logger, messages, "primary");
+    }
+
+    private static void enforce(EconomyConfig config, PluginLogger logger, Messages messages, String primaryCurrencyId) {
+        double cash = config.writtenInitialCash();
+        if (!EconomyConfig.isUsableInitialCash(cash)) {
+            warn(config, logger, messages, "initial-cash (" + primaryCurrencyId + ")", cash,
+                    Text.of(messages.key("economy.warn.range_initial_cash")), EconomyConfig.DEFAULT_INITIAL_CASH);
+        }
         double rate = config.writtenInterestRate();
         if (!EconomyConfig.isUsableFraction(rate)) {
             warn(config, logger, messages, "interest.rate", rate, Text.of(messages.key("economy.warn.range_interest_rate")),

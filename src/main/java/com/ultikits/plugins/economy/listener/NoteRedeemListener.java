@@ -74,7 +74,8 @@ public class NoteRedeemListener implements Listener {
             EconomyText.send(messages, player, "economy.note.redeemed", Arg.component("amount", LegacyConfigText.text(formatted)));
         } else {
             // Failed credits keep the note, whether busy or refused for another reason (#45).
-            EconomyText.send(messages, player, economyService.isLastChangeBusy()
+            EconomyText.send(messages, player, economyService.isLastChangeInvalid()
+                    ? "economy.error.invalid_amount" : economyService.isLastChangeBusy()
                     ? "economy.error.busy" : "economy.error.operation_failed");
         }
 

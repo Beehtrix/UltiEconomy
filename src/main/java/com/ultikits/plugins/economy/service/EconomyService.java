@@ -12,9 +12,19 @@ public interface EconomyService {
     // /pay and /bank use. The currency-aware methods below, given the primary currency's id,
     // read and write this same wallet (UltiKits/UltiEconomy#25).
 
+    /** A new wallet cannot be created with the configured starting balance. */
+    final class InvalidInitialCashException extends IllegalArgumentException {
+        InvalidInitialCashException(String currencyId, double value) {
+            super("initial-cash for " + currencyId + " must be finite (configured " + value + ")");
+        }
+    }
+
     PlayerAccountEntity getAccount(UUID playerUuid);
 
     PlayerAccountEntity getOrCreateAccount(UUID playerUuid, String playerName);
+
+    /** Returns true only if this call inserted the primary account. */
+    boolean createAccountIfAbsent(UUID playerUuid, String playerName);
 
     boolean hasAccount(UUID playerUuid);
 
@@ -104,6 +114,11 @@ public interface EconomyService {
      * @return true when the last change on this thread gave up under contention
      */
     default boolean isLastChangeBusy() {
+        return false;
+    }
+
+    /** Whether the last change on this thread refused a non-finite amount or balance. */
+    default boolean isLastChangeInvalid() {
         return false;
     }
 }

@@ -148,33 +148,33 @@ class VaultEconomyProviderTest extends com.ultikits.plugins.economy.testsupport.
         }
 
         @Test
-        @DisplayName("createPlayerAccount delegates to getOrCreateAccount")
+        @DisplayName("createPlayerAccount delegates to createAccountIfAbsent")
         void createAccount() {
-            when(economyService.hasAccount(PLAYER_UUID)).thenReturn(false);
+            when(economyService.createAccountIfAbsent(PLAYER_UUID, "Steve")).thenReturn(true);
 
             boolean result = provider.createPlayerAccount(offlinePlayer);
             assertThat(result).isTrue();
-            verify(economyService).getOrCreateAccount(PLAYER_UUID, "Steve");
+            verify(economyService).createAccountIfAbsent(PLAYER_UUID, "Steve");
         }
 
         @Test
         @DisplayName("createPlayerAccount returns false if already exists")
         void createAccountAlreadyExists() {
-            when(economyService.hasAccount(PLAYER_UUID)).thenReturn(true);
+            when(economyService.createAccountIfAbsent(PLAYER_UUID, "Steve")).thenReturn(false);
 
             boolean result = provider.createPlayerAccount(offlinePlayer);
             assertThat(result).isFalse();
-            verify(economyService, never()).getOrCreateAccount(any(), any());
+            verify(economyService).createAccountIfAbsent(PLAYER_UUID, "Steve");
         }
 
         @Test
         @DisplayName("createPlayerAccount with world delegates to non-world version")
         void createPlayerAccountWithWorld() {
-            when(economyService.hasAccount(PLAYER_UUID)).thenReturn(false);
+            when(economyService.createAccountIfAbsent(PLAYER_UUID, "Steve")).thenReturn(true);
 
             boolean result = provider.createPlayerAccount(offlinePlayer, "world");
             assertThat(result).isTrue();
-            verify(economyService).getOrCreateAccount(PLAYER_UUID, "Steve");
+            verify(economyService).createAccountIfAbsent(PLAYER_UUID, "Steve");
         }
     }
 

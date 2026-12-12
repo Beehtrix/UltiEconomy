@@ -47,7 +47,7 @@ public class DepositCommand extends BaseCommandExecutor {
 
         double amount;
         try {
-            amount = Double.parseDouble(amountStr);
+            amount = CommandAmount.parse(amountStr);
         } catch (NumberFormatException e) {
             EconomyText.send(messages, player, "economy.error.invalid_amount");
             return;
@@ -68,6 +68,8 @@ public class DepositCommand extends BaseCommandExecutor {
         if (success) {
             String formatted = economyService.formatAmount(amount);
             EconomyText.send(messages, player, "economy.deposit.success", Arg.component("amount", LegacyConfigText.text(formatted)));
+        } else if (economyService.isLastChangeInvalid()) {
+            EconomyText.send(messages, player, "economy.error.invalid_amount");
         } else if (economyService.isLastChangeBusy()) {
             // Another server kept changing the balance on every attempt (UltiKits/UltiEconomy#41).
             EconomyText.send(messages, player, "economy.error.busy");
@@ -92,7 +94,7 @@ public class DepositCommand extends BaseCommandExecutor {
 
         double amount;
         try {
-            amount = Double.parseDouble(amountStr);
+            amount = CommandAmount.parse(amountStr);
         } catch (NumberFormatException e) {
             EconomyText.send(messages, player, "economy.error.invalid_amount");
             return;
@@ -114,7 +116,9 @@ public class DepositCommand extends BaseCommandExecutor {
             String formatted = economyService.formatAmount(amount, resolvedId);
             EconomyText.send(messages, player, "economy.deposit.success", Arg.component("amount", LegacyConfigText.text(formatted)));
         } else {
-            EconomyText.send(messages, player, economyService.isLastChangeBusy() ? "economy.error.busy" : "economy.error.insufficient_balance");
+            EconomyText.send(messages, player, economyService.isLastChangeInvalid()
+                    ? "economy.error.invalid_amount" : economyService.isLastChangeBusy()
+                    ? "economy.error.busy" : "economy.error.insufficient_balance");
         }
     }
 

@@ -18,6 +18,8 @@ public class EconomyConfig extends AbstractConfigEntity {
     /** The catalogue key of the primary currency's name in the server's language. */
     public static final String CURRENCY_NAME_KEY = "economy.config.currency_name";
 
+    static final double DEFAULT_INITIAL_CASH = 1000.0;
+
     /** Declared default of {@code interest.rate}, used while the file's value is outside 0 to 1. */
     static final double DEFAULT_INTEREST_RATE = 0.03;
     /** Declared default of {@code interest.max-interest}, used while the file's is neither -1 nor 0 and above. */
@@ -40,7 +42,7 @@ public class EconomyConfig extends AbstractConfigEntity {
     }
 
     @ConfigEntry(path = "initial-cash", comment = "{economy.config.comment.initial_cash}")
-    private double initialCash = 1000.0;
+    private double initialCash = DEFAULT_INITIAL_CASH;
 
     @ConfigEntry(path = "currency-name", comment = "{economy.config.comment.currency_name}")
     private String currencyName = SHIPPED_CURRENCY_NAME;
@@ -101,9 +103,21 @@ public class EconomyConfig extends AbstractConfigEntity {
     // collected a wealth tax (UltiKits/UltiEconomy#27; the feature request is UltiKits/UltiEconomy#38).
     // A file that still holds them is told so by RemovedConfigKeys.
 
-    // The three ranged values (UltiKits/UltiEconomy#29, maintainer decision 2026-09-27). The field keeps
+    // The ranged values (UltiKits/UltiEconomy#29, maintainer decision 2026-09-27). The field keeps
     // what the file holds; the getter answers the declared default while the value is outside its range.
     // ConfigRanges warns about each one at load and after every reload.
+
+    public static boolean isUsableInitialCash(double value) {
+        return Double.isFinite(value) && value >= 0;
+    }
+
+    public double getInitialCash() {
+        return isUsableInitialCash(initialCash) ? initialCash : DEFAULT_INITIAL_CASH;
+    }
+
+    double writtenInitialCash() {
+        return initialCash;
+    }
 
     /** The interest rate the module uses: the file's value when it is from 0 to 1, else the default. */
     public double getInterestRate() {

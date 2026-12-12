@@ -7,9 +7,12 @@ import org.bukkit.configuration.file.YamlConfiguration;
 
 import java.util.*;
 import java.util.function.Supplier;
+import java.util.stream.Collectors;
 
 public class CurrencyManager {
 
+    public static final double DEFAULT_INITIAL_CASH = 0.0;
+    private final Map<String, Double> refusedInitialCash = new LinkedHashMap<>();
     private final Map<String, CurrencyDefinition> currencies = new LinkedHashMap<>();
     private final String primaryCurrencyId;
     private final ConfigurationSection primarySection;
@@ -18,6 +21,10 @@ public class CurrencyManager {
     // config.yml's currency-name and currency-symbol, read live (UltiKits/UltiEconomy#32); null until set
     private Supplier<String> primaryName;
     private Supplier<String> primarySymbol;
+
+    public record NonNumericSetting(String path, String value, double fallback) {}
+
+    private final List<NonNumericSetting> nonNumericSettings = new ArrayList<>();
 
     public CurrencyManager(YamlConfiguration yaml) {
         ConfigurationSection section = yaml.getConfigurationSection("currencies");
@@ -40,17 +47,28 @@ public class CurrencyManager {
                 refusedBankCaps.add(new AbstractMap.SimpleImmutableEntry<>(id, bankCap));
                 bankCap = EconomyConfig.DEFAULT_MAX_BANK_BALANCE;
             }
+            double initialCash = cs.getDouble("initial-cash", DEFAULT_INITIAL_CASH);
+            if (!primary && !EconomyConfig.isUsableInitialCash(initialCash)) {
+                refusedInitialCash.put(id, initialCash);
+                initialCash = DEFAULT_INITIAL_CASH;
+            }
             CurrencyDefinition def = CurrencyDefinition.builder()
                     .id(id)
                     .displayName(cs.getString("display-name", id))
                     .symbol(cs.getString("symbol", ""))
-                    .initialCash(cs.getDouble("initial-cash", 0.0))
+                    .initialCash(initialCash)
                     .bankEnabled(cs.getBoolean("bank-enabled", false))
                     .minDeposit(cs.getDouble("min-deposit", 0.0))
                     .maxBankBalance(bankCap)
                     .primary(primary)
                     .build();
 
+            // Bukkit's getDouble returns the same default for missing keys and non-numbers.
+            if (!primary) {
+                checkNumber(cs, "initial-cash", def.getInitialCash());
+                checkNumber(cs, "min-deposit", def.getMinDeposit());
+                checkNumber(cs, "max-bank-balance", def.getMaxBankBalance());
+            }
             currencies.put(id, def);
             if (def.isPrimary()) {
                 if (foundPrimary != null) {
@@ -68,6 +86,10 @@ public class CurrencyManager {
         this.primarySection = foundSection;
     }
 
+    public Map<String, Double> getRefusedInitialCash() {
+        return Collections.unmodifiableMap(refusedInitialCash);
+    }
+
     /**
      * Each non-primary currency whose {@code max-bank-balance} was neither -1 nor above 0, with the value
      * as written, in file order; the currency uses -1 (no cap) instead (UltiKits/UltiEconomy#35).
@@ -76,6 +98,26 @@ public class CurrencyManager {
      */
     public List<Map.Entry<String, Double>> getRefusedBankCaps() {
         return Collections.unmodifiableList(refusedBankCaps);
+    }
+
+    private void checkNumber(ConfigurationSection section, String key, double fallback) {
+        Object raw = section.get(key);
+        if (raw != null && !(raw instanceof Number)) {
+            nonNumericSettings.add(new NonNumericSetting(section.getCurrentPath() + "." + key, describeValue(raw), fallback));
+        }
+    }
+
+    private static String describeValue(Object value) {
+        if (value instanceof ConfigurationSection mapping) {
+            return mapping.getValues(false).entrySet().stream()
+                    .map(entry -> entry.getKey() + "=" + describeValue(entry.getValue()))
+                    .collect(Collectors.joining(", ", "{", "}"));
+        }
+        return String.valueOf(value);
+    }
+
+    public List<NonNumericSetting> getNonNumericSettings() {
+        return Collections.unmodifiableList(nonNumericSettings);
     }
 
     /**

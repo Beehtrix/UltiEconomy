@@ -86,12 +86,21 @@ class EcoAdminCommandTest {
 
     @ParameterizedTest
     @CsvSource({"give, abc, invalid_amount", "give, -1, invalid_amount", "set, -1, invalid_amount",
-            "take, 999999, insufficient_balance"})
+            "set, 100.000000000000001, invalid_amount", "take, 999999, insufficient_balance"})
     void refusesInvalidOrUnaffordableMutations(String action, String amount, String reason, ServerMock server) {
         dispatch(server, action + " " + target.getName() + " " + amount);
 
         reply("economy.error." + reason);
         assertCash(1000, 250);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"NaN", "1e309", "1e308"})
+    void rejectsInvalidCredits(String amount, ServerMock server) {
+        assertThat(economy.setCash(target.getUniqueId(), 1e308)).isTrue();
+        dispatch(server, "give " + target.getName() + " " + amount);
+        reply("economy.error.invalid_amount");
+        assertCash(1e308, 250);
     }
 
     @Test

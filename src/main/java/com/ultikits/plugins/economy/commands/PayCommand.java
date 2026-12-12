@@ -45,7 +45,7 @@ public class PayCommand extends BaseCommandExecutor {
 
         double amount;
         try {
-            amount = Double.parseDouble(amountStr);
+            amount = CommandAmount.parse(amountStr);
         } catch (NumberFormatException e) {
             EconomyText.send(messages, sender, "economy.error.invalid_amount");
             return;
@@ -75,7 +75,8 @@ public class PayCommand extends BaseCommandExecutor {
             EconomyText.send(messages, sender, "economy.pay.sent", Arg.component("amount", LegacyConfigText.text(formatted)), Arg.string("player", String.valueOf(target.getName())));
             EconomyText.send(messages, target, "economy.pay.received", Arg.string("player", String.valueOf(sender.getName())), Arg.component("amount", LegacyConfigText.text(formatted)));
         } else {
-            EconomyText.send(messages, sender, economyService.isLastChangeBusy()
+            EconomyText.send(messages, sender, economyService.isLastChangeInvalid()
+                    ? "economy.error.invalid_amount" : economyService.isLastChangeBusy()
                     ? "economy.error.busy" : receipt.isCreditFailed()
                     ? "economy.error.operation_failed" : "economy.error.insufficient_balance");
         }
@@ -91,7 +92,7 @@ public class PayCommand extends BaseCommandExecutor {
 
         double amount;
         try {
-            amount = Double.parseDouble(amountStr);
+            amount = CommandAmount.parse(amountStr);
         } catch (NumberFormatException e) {
             EconomyText.send(messages, sender, "economy.error.invalid_amount");
             return;
@@ -126,7 +127,8 @@ public class PayCommand extends BaseCommandExecutor {
             EconomyText.send(messages, sender, "economy.pay.sent", Arg.component("amount", LegacyConfigText.text(formatted)), Arg.string("player", String.valueOf(target.getName())));
             EconomyText.send(messages, target, "economy.pay.received", Arg.string("player", String.valueOf(sender.getName())), Arg.component("amount", LegacyConfigText.text(formatted)));
         } else {
-            EconomyText.send(messages, sender, economyService.isLastChangeBusy()
+            EconomyText.send(messages, sender, economyService.isLastChangeInvalid()
+                    ? "economy.error.invalid_amount" : economyService.isLastChangeBusy()
                     ? "economy.error.busy" : receipt.isCreditFailed()
                     ? "economy.error.operation_failed" : "economy.error.insufficient_balance");
         }
