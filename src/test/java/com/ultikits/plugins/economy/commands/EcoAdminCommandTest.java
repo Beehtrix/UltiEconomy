@@ -86,7 +86,7 @@ class EcoAdminCommandTest {
 
     @ParameterizedTest
     @CsvSource({"give, abc, invalid_amount", "give, -1, invalid_amount", "set, -1, invalid_amount",
-            "take, 999999, insufficient_balance"})
+            "set, 100.000000000000001, invalid_amount", "take, 999999, insufficient_balance"})
     void refusesInvalidOrUnaffordableMutations(String action, String amount, String reason, ServerMock server) {
         dispatch(server, action + " " + target.getName() + " " + amount);
 

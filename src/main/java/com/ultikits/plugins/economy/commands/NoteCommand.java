@@ -149,11 +149,7 @@ public class NoteCommand extends BaseCommandExecutor {
 
     private double parseAmount(Player player, String amountStr) {
         try {
-            double amount = Double.parseDouble(amountStr);
-            if (!Double.isFinite(amount)) {
-                EconomyText.send(messages, player, "economy.error.invalid_amount");
-                return -1;
-            }
+            double amount = CommandAmount.parse(amountStr);
             if (amount <= 0) {
                 EconomyText.send(messages, player, "economy.error.amount_not_positive");
                 return -1;

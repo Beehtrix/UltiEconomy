@@ -327,8 +327,8 @@ public class EcoAdminCommand extends BaseCommandExecutor {
 
     private double parseAmount(CommandSender sender, String amountStr) {
         try {
-            double amount = Double.parseDouble(amountStr);
-            if (!Double.isFinite(amount) || amount < 0) {
+            double amount = CommandAmount.parse(amountStr);
+            if (amount < 0) {
                 EconomyText.send(messages, sender, "economy.error.invalid_amount");
                 return -1;
             }

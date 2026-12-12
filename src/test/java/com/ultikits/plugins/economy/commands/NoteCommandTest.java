@@ -117,7 +117,7 @@ class NoteCommandTest {
     }
 
     @ParameterizedTest
-    @CsvSource({"abc,invalid_amount", "NaN,invalid_amount", "Infinity,invalid_amount",
+    @CsvSource({"abc,invalid_amount", "100.000000000000001,invalid_amount", "NaN,invalid_amount", "Infinity,invalid_amount",
             "-Infinity,invalid_amount", "1e309,invalid_amount", "0,amount_not_positive", "3000,insufficient_balance"})
     void refusesToIssueWithoutTakingCashOrCreatingItems(String amount, String reason, ServerMock server) {
         for (String suffix : new String[]{"", " gems"}) {

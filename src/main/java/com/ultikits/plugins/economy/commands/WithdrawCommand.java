@@ -47,7 +47,7 @@ public class WithdrawCommand extends BaseCommandExecutor {
 
         double amount;
         try {
-            amount = Double.parseDouble(amountStr);
+            amount = CommandAmount.parse(amountStr);
         } catch (NumberFormatException e) {
             EconomyText.send(messages, player, "economy.error.invalid_amount");
             return;
@@ -78,7 +78,7 @@ public class WithdrawCommand extends BaseCommandExecutor {
 
         double amount;
         try {
-            amount = Double.parseDouble(amountStr);
+            amount = CommandAmount.parse(amountStr);
         } catch (NumberFormatException e) {
             EconomyText.send(messages, player, "economy.error.invalid_amount");
             return;

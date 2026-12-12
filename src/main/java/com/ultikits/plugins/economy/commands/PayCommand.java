@@ -45,7 +45,7 @@ public class PayCommand extends BaseCommandExecutor {
 
         double amount;
         try {
-            amount = Double.parseDouble(amountStr);
+            amount = CommandAmount.parse(amountStr);
         } catch (NumberFormatException e) {
             EconomyText.send(messages, sender, "economy.error.invalid_amount");
             return;
@@ -92,7 +92,7 @@ public class PayCommand extends BaseCommandExecutor {
 
         double amount;
         try {
-            amount = Double.parseDouble(amountStr);
+            amount = CommandAmount.parse(amountStr);
         } catch (NumberFormatException e) {
             EconomyText.send(messages, sender, "economy.error.invalid_amount");
             return;

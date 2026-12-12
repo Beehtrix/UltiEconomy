@@ -80,7 +80,7 @@ class BankTransferCommandTest {
 
     @ParameterizedTest
     @CsvSource({"abc, economy.error.invalid_amount", "0, economy.error.amount_not_positive",
-            "-10, economy.error.amount_not_positive"})
+            "100.000000000000001, economy.error.invalid_amount", "-10, economy.error.amount_not_positive"})
     void refusesInvalidAmountsInBothWallets(String amount, String reply, ServerMock server) {
         for (String command : new String[]{"deposit", "withdraw"}) {
             send(server, command + " " + amount);
