@@ -1,5 +1,6 @@
 package com.ultikits.plugins.economy.service;
 
+import com.ultikits.plugins.economy.config.EconomyConfig;
 import com.ultikits.plugins.economy.entity.PlayerAccountEntity;
 import com.ultikits.plugins.economy.entity.TreasuryEntity;
 import com.ultikits.plugins.economy.testsupport.EconomyFixtures;
@@ -16,6 +17,7 @@ import java.nio.file.Path;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -98,10 +100,24 @@ class FiniteBalanceTest extends LiveEconomy {
     }
 
     @Test
-    void invalidStartingCashCannotCreateARow() {
+    void invalidStartingCashStoresOnlyTheDefault() {
         world.config.setInitialCash(Double.NaN);
-        org.assertj.core.api.Assertions.assertThatThrownBy(() -> world.service.getOrCreateAccount(id, "Player"))
-                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("initial-cash");
+        world.service.getOrCreateAccount(id, "Player");
+        assertThat(world.accounts.getAll()).singleElement().satisfies(row -> {
+            assertThat(row.getCash()).isEqualTo(1000);
+            assertThat(row.getBank()).isZero();
+        });
+    }
+
+    @Test
+    void nonFiniteStartingCashBypassingConfigValidationCannotCreateARow() {
+        var config = mock(EconomyConfig.class);
+        when(config.getInitialCash()).thenReturn(Double.NaN);
+        var service = EconomyFixtures.economy(world.plugin, world.accounts, config, world.balances, world.currencies);
+
+        assertThatThrownBy(() -> service.getOrCreateAccount(id, "Player"))
+                .isInstanceOf(EconomyService.InvalidInitialCashException.class)
+                .hasMessageContainingAll("initial-cash", "coins", "NaN");
         assertThat(world.accounts.getAll()).isEmpty();
     }
 

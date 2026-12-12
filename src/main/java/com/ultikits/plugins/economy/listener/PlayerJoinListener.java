@@ -28,7 +28,7 @@ public class PlayerJoinListener implements Listener {
         try {
             economyService.getOrCreateAccount(player.getUniqueId(), player.getName());
         } catch (EconomyService.InvalidInitialCashException ignored) {
-            // The service logged the invalid setting. Other currencies have independent defaults.
+            // The service logged a non-finite balance that bypassed the configuration fallback.
         }
 
         if (currencyManager != null) {
