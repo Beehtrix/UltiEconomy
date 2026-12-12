@@ -310,12 +310,32 @@ public class EconomyServiceImpl implements EconomyService {
         return TransferReceipt.completed(received, tax);
     }
 
-    private static boolean acceptsDeposit(double updatedBank, double maxBalance) {
-        if (!Double.isFinite(updatedBank)) {
-            lastFailure.set(Failure.INVALID);
+    // Positive bank deltas deposit cash. Recheck both decimal balances on every write attempt.
+    private static <T> Change<T> bankMovement(Money<T> money, double bankDelta, double maxBalance) {
+        BigDecimal delta = BigDecimal.valueOf(bankDelta);
+        return row -> {
+            double cash = money.cash(row);
+            double bank = money.bank(row);
+            if (bankDelta > 0 ? cash < bankDelta : bank < -bankDelta) {
+                return false;
+            }
+            BigDecimal nextCash = BigDecimal.valueOf(cash).subtract(delta);
+            BigDecimal nextBank = BigDecimal.valueOf(bank).add(delta);
+            double updatedCash = nextCash.doubleValue();
+            double updatedBank = nextBank.doubleValue();
+            if (!Double.isFinite(updatedCash) || !Double.isFinite(updatedBank)
+                    || BigDecimal.valueOf(updatedCash).compareTo(nextCash) != 0
+                    || BigDecimal.valueOf(updatedBank).compareTo(nextBank) != 0) {
+                lastFailure.set(Failure.INVALID);
+                return false;
+            }
+            if (maxBalance <= 0 || updatedBank <= maxBalance) {
+                money.restore(row, updatedCash, updatedBank);
+                return true;
+            }
+            lastFailure.set(Failure.BANK_FULL);
             return false;
-        }
-        return maxBalance <= 0 || updatedBank <= maxBalance;
+        };
     }
 
     @Override
@@ -327,15 +347,8 @@ public class EconomyServiceImpl implements EconomyService {
             return false;
         }
         double maxBalance = config.getMaxBankBalance();
-        return changeAccount(playerUuid, getAccount(playerUuid), a -> {
-            double updatedBank = a.getBank() + amount;
-            if (a.getCash() < amount || !acceptsDeposit(updatedBank, maxBalance)) {
-                return false;
-            }
-            a.setCash(a.getCash() - amount);
-            a.setBank(updatedBank);
-            return true;
-        }) != null;
+        return changeAccount(playerUuid, getAccount(playerUuid),
+                bankMovement(ACCOUNT_MONEY, amount, maxBalance)) != null;
     }
 
     @Override
@@ -343,14 +356,8 @@ public class EconomyServiceImpl implements EconomyService {
         if (!beginChange(amount) || amount <= 0) {
             return false;
         }
-        return changeAccount(playerUuid, getAccount(playerUuid), a -> {
-            if (a.getBank() < amount) {
-                return false;
-            }
-            a.setBank(a.getBank() - amount);
-            a.setCash(a.getCash() + amount);
-            return true;
-        }) != null;
+        return changeAccount(playerUuid, getAccount(playerUuid),
+                bankMovement(ACCOUNT_MONEY, -amount, -1)) != null;
     }
 
     @Override
@@ -622,15 +629,8 @@ public class EconomyServiceImpl implements EconomyService {
             }
         }
         double maxBalance = def != null ? def.getMaxBankBalance() : -1;
-        return changeBalance(playerUuid, currencyId, getBalance(playerUuid, currencyId), b -> {
-            double updatedBank = b.getBank() + amount;
-            if (b.getCash() < amount || !acceptsDeposit(updatedBank, maxBalance)) {
-                return false;
-            }
-            b.setCash(b.getCash() - amount);
-            b.setBank(updatedBank);
-            return true;
-        }) != null;
+        return changeBalance(playerUuid, currencyId, getBalance(playerUuid, currencyId),
+                bankMovement(BALANCE_MONEY, amount, maxBalance)) != null;
     }
 
     @Override
@@ -642,14 +642,8 @@ public class EconomyServiceImpl implements EconomyService {
             // config.yml's bank.enabled governs the primary currency, as /withdraw <amount> applies it.
             return config.isBankEnabled() && withdrawFromBank(playerUuid, amount);
         }
-        return changeBalance(playerUuid, currencyId, getBalance(playerUuid, currencyId), b -> {
-            if (b.getBank() < amount) {
-                return false;
-            }
-            b.setBank(b.getBank() - amount);
-            b.setCash(b.getCash() + amount);
-            return true;
-        }) != null;
+        return changeBalance(playerUuid, currencyId, getBalance(playerUuid, currencyId),
+                bankMovement(BALANCE_MONEY, -amount, -1)) != null;
     }
 
     @Override
@@ -685,7 +679,7 @@ public class EconomyServiceImpl implements EconomyService {
         return cash;
     }
 
-    private enum Failure { NONE, BUSY, INVALID }
+    private enum Failure { NONE, BUSY, INVALID, BANK_FULL }
 
     private static final ThreadLocal<Failure> lastFailure = ThreadLocal.withInitial(() -> Failure.NONE);
 
@@ -699,6 +693,11 @@ public class EconomyServiceImpl implements EconomyService {
     @Override
     public boolean isLastChangeBusy() {
         return lastFailure.get() == Failure.BUSY;
+    }
+
+    @Override
+    public boolean isLastChangeBankFull() {
+        return lastFailure.get() == Failure.BANK_FULL;
     }
 
     @Override

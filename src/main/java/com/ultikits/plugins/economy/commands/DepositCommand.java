@@ -73,15 +73,10 @@ public class DepositCommand extends BaseCommandExecutor {
         } else if (economyService.isLastChangeBusy()) {
             // Another server kept changing the balance on every attempt (UltiKits/UltiEconomy#41).
             EconomyText.send(messages, player, "economy.error.busy");
+        } else if (economyService.isLastChangeBankFull()) {
+            EconomyText.send(messages, player, "economy.deposit.bank_full");
         } else {
-            // Could be insufficient cash or max bank balance exceeded
-            double maxBalance = config.getMaxBankBalance();
-            double currentBank = economyService.getBank(player.getUniqueId());
-            if (maxBalance > 0 && currentBank + amount > maxBalance) {
-                EconomyText.send(messages, player, "economy.deposit.bank_full");
-            } else {
-                EconomyText.send(messages, player, "economy.error.insufficient_balance");
-            }
+            EconomyText.send(messages, player, "economy.error.insufficient_balance");
         }
     }
 

@@ -121,4 +121,9 @@ public interface EconomyService {
     default boolean isLastChangeInvalid() {
         return false;
     }
+
+    /** Whether the last change on this thread would have exceeded the bank balance limit. */
+    default boolean isLastChangeBankFull() {
+        return false;
+    }
 }
