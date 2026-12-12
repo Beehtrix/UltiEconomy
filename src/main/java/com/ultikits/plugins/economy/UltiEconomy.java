@@ -139,13 +139,14 @@ public class UltiEconomy extends UltiToolsPlugin {
         // An interest rate, interest cap or transaction tax rate outside what the module can use falls back
         // to its default, now and after every reload (UltiKits/UltiEconomy#29); warned before the start-up
         // warnings print them.
-        configRangesWatch = ConfigRanges.watch(config, getLogger(), messages);
+        configRangesWatch = ConfigRanges.watch(config, getLogger(), messages, getCurrencyManager().getPrimaryCurrencyId());
         // Switches whose effect changed in 6.3.0 take the value on the operator's disk, which
         // they may never have chosen; say so once per boot (maintainer decision 2026-09-23).
         StartupWarnings.log(config, getLogger(), messages);
         StartupWarnings.logPrimaryCurrencyConflicts(config, getCurrencyManager(), getLogger(), messages);
         // A setting this module no longer reads that is still in the operator's file is named once per boot.
         RemovedConfigKeys.warnIfStillPresent(config, getLogger(), messages);
+        StartupWarnings.logRefusedInitialCash(getCurrencyManager(), getLogger(), messages);
         // A non-primary currency's bank cap that is neither -1 nor above 0 is refused (UltiKits/UltiEconomy#35).
         StartupWarnings.logRefusedCurrencyBankCaps(getCurrencyManager(), getLogger(), messages);
         StartupWarnings.logNonNumericSettings(getCurrencyManager(), getLogger(), messages);

@@ -124,6 +124,15 @@ public final class StartupWarnings {
         }
     }
 
+    public static void logRefusedInitialCash(CurrencyManager currencies, PluginLogger logger, Messages messages) {
+        currencies.getRefusedInitialCash().forEach((id, value) ->
+                logger.warn(EconomyText.plain(messages, "economy.warn.currency_value_out_of_range",
+                        Arg.string("setting", "currencies." + id + ".initial-cash"),
+                        Arg.string("file", CURRENCIES_FILE), Arg.string("value", plain(value)),
+                        Arg.text("range", Text.of(messages.key("economy.warn.range_initial_cash"))),
+                        Arg.string("default", plain(CurrencyManager.DEFAULT_INITIAL_CASH)))));
+    }
+
     /**
      * Logs one warning for each non-primary currency whose {@code max-bank-balance} in
      * {@code currencies.yml} the module refused -- neither -1 (no cap) nor above 0 -- naming the file,
