@@ -59,6 +59,7 @@ class PlayerJoinListenerTest {
     void invalidStartingCashDefaultsOnlyItsOwnWallet(ServerMock server) {
         var player = server.addPlayer();
         var world = EconomyTestWorld.relational();
+        world.config.setInitialCash(42);
         var yaml = new YamlConfiguration();
         yaml.set("currencies.coins.primary", true);
         yaml.set("currencies.gems.initial-cash", Double.NaN);
@@ -70,7 +71,7 @@ class PlayerJoinListenerTest {
 
         listener.onPlayerJoin(new PlayerJoinEvent(player, Component.empty()));
 
-        assertThat(service.hasAccount(player.getUniqueId())).isTrue();
+        assertThat(world.account(player.getUniqueId()).getCash()).isEqualTo(42);
         assertThat(world.balanceRows("gems")).singleElement().satisfies(row -> assertThat(row.getCash()).isZero());
         assertThat(service.getCash(player.getUniqueId(), "tokens")).isEqualTo(5);
         verify(world.logger).warn(matches(".*currencies[.]gems[.]initial-cash.* is NaN,.*default 0 .*"));
