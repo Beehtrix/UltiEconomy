@@ -62,10 +62,13 @@ public class TaxService {
      * ({@link #treasuryId}), so two servers making the first deposit at once create one row: the second
      * insert is refused and that server reads again and adds to the row.
      *
-     * @return true when the amount was stored; false when the row kept changing on every attempt
+     * @return true when the amount was stored; false on overflow, non-finite input or repeated contention
      */
     public boolean depositToTreasury(double amount, String currencyId) throws IllegalAccessException {
         lastWriteBusy.set(false);
+        if (!Double.isFinite(amount)) {
+            return false;
+        }
         if (!(treasuryDataOperator instanceof Cached)) {
             return deposit(amount, currencyId);
         }
@@ -111,7 +114,11 @@ public class TaxService {
                 existing = treasuryDataOperator.getById(entity.getId());
             }
             double read = existing.getBalance();
-            existing.setBalance(read + amount);
+            double balance = read + amount;
+            if (!Double.isFinite(balance)) {
+                return false;
+            }
+            existing.setBalance(balance);
             if (treasuryDataOperator.updateIf(existing, balanceIs(read))) {
                 return true;
             }
@@ -139,6 +146,9 @@ public class TaxService {
      */
     public boolean withdrawFromTreasury(double amount, String currencyId) throws IllegalAccessException {
         lastWriteBusy.set(false);
+        if (!Double.isFinite(amount)) {
+            return false;
+        }
         for (int attempt = 1; attempt <= MAX_WRITE_ATTEMPTS; attempt++) {
             List<TreasuryEntity> results = treasuryDataOperator.query()
                     .where("currency_id").eq(currencyId)
@@ -148,7 +158,7 @@ public class TaxService {
             }
             TreasuryEntity entry = results.get(0);
             double read = entry.getBalance();
-            if (read < amount) {
+            if (read < amount || !Double.isFinite(read - amount)) {
                 return false;
             }
             entry.setBalance(read - amount);

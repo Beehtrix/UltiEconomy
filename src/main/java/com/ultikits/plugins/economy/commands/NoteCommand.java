@@ -89,7 +89,9 @@ public class NoteCommand extends BaseCommandExecutor {
             if (!paid) inventory.removeItem(note);
         }
         if (!paid) {
-            EconomyText.send(messages, player, economyService.isLastChangeBusy() ? "economy.error.busy" : "economy.error.insufficient_balance");
+            EconomyText.send(messages, player, economyService.isLastChangeInvalid()
+                    ? "economy.error.invalid_amount" : economyService.isLastChangeBusy()
+                    ? "economy.error.busy" : "economy.error.insufficient_balance");
             return;
         }
 
@@ -131,7 +133,8 @@ public class NoteCommand extends BaseCommandExecutor {
             EconomyText.send(messages, player, "economy.note.redeemed", Arg.component("amount", LegacyConfigText.text(formatted)));
         } else {
             // Failed credits keep the note, whether busy or refused for another reason (#45).
-            EconomyText.send(messages, player, economyService.isLastChangeBusy()
+            EconomyText.send(messages, player, economyService.isLastChangeInvalid()
+                    ? "economy.error.invalid_amount" : economyService.isLastChangeBusy()
                     ? "economy.error.busy" : "economy.error.operation_failed");
         }
     }
@@ -146,7 +149,7 @@ public class NoteCommand extends BaseCommandExecutor {
 
     private double parseAmount(Player player, String amountStr) {
         try {
-            double amount = Double.parseDouble(amountStr);
+            double amount = CommandAmount.parse(amountStr);
             if (amount <= 0) {
                 EconomyText.send(messages, player, "economy.error.amount_not_positive");
                 return -1;

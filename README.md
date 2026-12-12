@@ -32,11 +32,11 @@ If the database connection fails during commit, both wallets may already have ch
 
 ## Transfer and redemption failure feedback / 转账与兑换失败提示
 
-A failed `/pay` receiver credit rolls back both wallets and reports `Operation failed`, or the existing busy message when the credit exhausts conditional-write retries. An unaffordable debit still reports `Insufficient balance`. There is no compensating refund or refund-failed state. A non-busy failed note redemption reports `Operation failed` and keeps the note (#45).
+If a `/pay` receiver credit fails, both wallets roll back. If note redemption fails, the player keeps the note. Both paths report `Invalid amount` when the credit would overflow, `Operation failed` for a storage failure, and a busy message when conditional-write retries run out. An unaffordable debit still reports `Insufficient balance`. There is no compensating refund or refund-failed state (#45, #73).
 
 These replies do not redefine the transaction limits above: tax collection is separate, independent Vault calls are not atomic transfers, and a JDBC commit acknowledgement failure can leave both wallets committed despite an error. Operators should check both balances and database transaction/audit records before retrying an uncertain commit; do not blindly repeat the payment or apply a manual refund.
 
-`/pay` 的接收方入账失败会回滚双方钱包，并提示“操作失败”；条件写入重试耗尽时保留繁忙提示。余额确实不足时仍提示“余额不足”。不再执行补偿退款，也没有退款失败状态。纸币兑换非繁忙失败时提示“操作失败”，并保留纸币（#45）。
+`/pay` 的接收方入账失败时，双方钱包都会回滚。纸币兑换失败时，玩家保留纸币。两种操作在入账金额导致余额溢出时均提示“无效的金额”，存储失败时提示“操作失败”，条件写入重试耗尽时提示余额正在被修改，请稍后再试。付款方余额确实不足时仍提示“余额不足”。不再执行补偿退款，也没有退款失败状态（#45、#73）。
 
 这些提示不改变上文的事务限制：国库税款另行入账，独立的 Vault 调用不构成原子转账，JDBC 提交确认失败时双方钱包仍可能已提交。提交结果未知时，管理员应结合数据库事务或审计记录核对双方余额，再决定是否重试；不要盲目重付或人工退款。
 
