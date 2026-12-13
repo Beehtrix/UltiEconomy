@@ -192,6 +192,10 @@ public class InterestService {
             double readCash = cash.applyAsDouble(current);
             double before = bank.applyAsDouble(current);
             double interest = creditFor.applyAsDouble(current);
+            if (!Double.isFinite(readCash) || !Double.isFinite(before + interest)) {
+                logFailure(Text.of(messages.key("economy.error.invalid_amount")));
+                return 0;
+            }
             if (interest <= 0) {
                 return 0;
             }

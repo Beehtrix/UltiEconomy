@@ -34,7 +34,7 @@ import static org.assertj.core.api.Assertions.assertThat;
         @ConfigOverride(module = UltiEconomy.class, file = "config/currencies.yml", key = "currencies", value = """
                 {coins: {display-name: Coins, symbol: '$', primary: true},
                  gems: {display-name: Gems, symbol: G, initial-cash: 0, bank-enabled: true,
-                        min-deposit: 10, max-bank-balance: -1}}
+                        min-deposit: 10, max-bank-balance: 1.7e+308}}
                 """)
 })
 class BankTransferCommandTest {
@@ -80,7 +80,7 @@ class BankTransferCommandTest {
 
     @ParameterizedTest
     @CsvSource({"abc, economy.error.invalid_amount", "0, economy.error.amount_not_positive",
-            "-10, economy.error.amount_not_positive"})
+            "100.000000000000001, economy.error.invalid_amount", "-10, economy.error.amount_not_positive"})
     void refusesInvalidAmountsInBothWallets(String amount, String reply, ServerMock server) {
         for (String command : new String[]{"deposit", "withdraw"}) {
             send(server, command + " " + amount);
@@ -108,6 +108,44 @@ class BankTransferCommandTest {
         send(server, "deposit 50");
         message("economy.deposit.below_minimum", Arg.component("amount", Component.text("$100.00")));
         balances(null, 750, 750);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"coins", "gems"})
+    void overflowTakesPriorityOverBankCap(String currency, ServerMock server) {
+        module.getConfig(EconomyConfig.class).setMaxBankBalance(1.7e308);
+        assertThat(economy.setCash(wallet, 1e308, currency)).isTrue();
+        assertThat(economy.setBank(wallet, 1e308, currency)).isTrue();
+        send(server, "deposit 1e308" + (currency.equals("coins") ? "" : " gems"));
+        message("economy.error.invalid_amount");
+        balances(currency, 1e308, 1e308);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"deposit, coins, 1e20, 750", "deposit, gems, 1e20, 750",
+            "deposit, coins, 750, 1e20", "deposit, gems, 750, 1e20",
+            "withdraw, coins, 750, 1e20", "withdraw, gems, 750, 1e20",
+            "withdraw, coins, 1e20, 750", "withdraw, gems, 1e20, 750",
+            "deposit, coins, 1e18, 750", "withdraw, gems, 750, 1e18"})
+    void rejectsRoundedBankMovement(String action, String currency, double cash, double bank, ServerMock server) {
+        module.getConfig(EconomyConfig.class).setMaxBankBalance(1.7e308);
+        assertThat(economy.setCash(wallet, cash, currency)).isTrue();
+        assertThat(economy.setBank(wallet, bank, currency)).isTrue();
+        send(server, action + " 101" + (currency.equals("coins") ? "" : " gems"));
+        balances(currency, cash, bank);
+        message("economy.error.invalid_amount");
+    }
+
+    @Test
+    void reportsBankLimitForDecimalSumAboveCap(ServerMock server) {
+        module.getConfig(EconomyConfig.class).setMaxBankBalance(1000);
+        assertThat(economy.setCash(wallet, 500)).isTrue();
+        assertThat(economy.setBank(wallet, 899.9300000000001)).isTrue();
+
+        send(server, "deposit 100.07");
+
+        balances(null, 500, 899.9300000000001);
+        message("economy.deposit.bank_full");
     }
 
     @Test

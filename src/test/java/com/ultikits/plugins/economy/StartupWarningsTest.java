@@ -2,7 +2,9 @@ package com.ultikits.plugins.economy;
 
 import static org.mockito.ArgumentMatchers.anyString;
 import com.ultikits.plugins.economy.i18n.CatalogueText;
+import com.ultikits.plugins.economy.config.ConfigRanges;
 import com.ultikits.plugins.economy.config.EconomyConfig;
+import com.ultikits.ultitools.text.Messages;
 import com.ultikits.plugins.economy.entity.CurrencyBalanceEntity;
 import com.ultikits.plugins.economy.entity.PlayerAccountEntity;
 import com.ultikits.plugins.economy.service.CurrencyManager;
@@ -16,6 +18,8 @@ import org.bukkit.plugin.PluginManager;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.MockedStatic;
 import org.mockito.invocation.Invocation;
 
@@ -46,6 +50,62 @@ import static org.mockito.Mockito.when;
 class StartupWarningsTest extends com.ultikits.plugins.economy.testsupport.LiveEconomy {
 
     private static final String CONFIG_FILE = "config/config.yml";
+
+    private static final String PRIMARY = "currencies:\n  credits: {primary: true}\n";
+
+    @ParameterizedTest
+    @CsvSource({".inf,1000,Infinity", "-.inf,1000,-Infinity", ".nan,1000,NaN", "-1,1000,-1", "0,0,", "42.5,42.5,"})
+    void primaryInitialCash(String value, double expected, String rejected) {
+        EconomyConfig config = new EconomyConfig();
+        YamlConfiguration yaml = YamlConfiguration.loadConfiguration(new StringReader("initial-cash: " + value));
+        config.setInitialCash(yaml.getDouble("initial-cash"));
+
+        assertThat(config.getInitialCash()).isEqualTo(expected);
+        List<String> warnings = warningsMentioning("initial-cash", bootWith(config, yaml, "en", PRIMARY));
+        if (rejected != null) {
+            assertThat(warnings).singleElement().asString()
+                    .contains("credits", CONFIG_FILE, " is " + rejected + ",", "default 1000 ");
+        } else {
+            assertThat(warnings).isEmpty();
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource({".inf,0,Infinity", "-.inf,0,-Infinity", ".nan,0,NaN", "-1,0,-1", "0,0,", "42.5,42.5,"})
+    void secondaryInitialCash(String value, double expected, String rejected) {
+        String yaml = PRIMARY + "  gems: {initial-cash: " + value + "}\n";
+        CurrencyManager currencies = new CurrencyManager(YamlConfiguration.loadConfiguration(new StringReader(yaml)));
+
+        assertThat(currencies.getCurrency("gems").getInitialCash()).isEqualTo(expected);
+        List<String> warnings = warningsMentioning("initial-cash",
+                bootWith(new EconomyConfig(), new YamlConfiguration(), "en", yaml));
+        if (rejected != null) {
+            assertThat(warnings).singleElement().asString()
+                    .contains("currencies.gems.initial-cash", "currencies.yml", " is " + rejected + ",", "default 0 ");
+        } else {
+            assertThat(warnings).isEmpty();
+        }
+    }
+
+    @Test
+    void primaryInitialCashReload() {
+        EconomyConfig config = new EconomyConfig();
+        config.setInitialCash(Double.POSITIVE_INFINITY);
+        UltiEconomy plugin = mock(UltiEconomy.class);
+        CatalogueText.bind(plugin, "en");
+        PluginLogger logger = mock(PluginLogger.class);
+        var listener = ConfigRanges.watch(config, logger, plugin.getContext().getBean(Messages.class), "credits");
+
+        config.setInitialCash(-1);
+        listener.onConfigReload(config);
+        assertThat(config.getInitialCash()).isEqualTo(1000);
+        config.setInitialCash(42.5);
+        listener.onConfigReload(config);
+        assertThat(config.getInitialCash()).isEqualTo(42.5);
+        assertThat(warningsMentioning("initial-cash", loggedWarnings(logger))).satisfiesExactly(
+                startup -> assertThat(startup).contains(" is Infinity,"),
+                reload -> assertThat(reload).contains(" is -1,"));
+    }
 
     @Nested
     @DisplayName("tax.enabled (UltiEconomy#16)")
@@ -287,6 +347,52 @@ class StartupWarningsTest extends com.ultikits.plugins.economy.testsupport.LiveE
         }
     }
 
+    @Test
+    void secondaryCurrencyWarningsShowParsedValues() {
+        String yaml = """
+                currencies:
+                  coins:
+                    primary: true
+                  gems:
+                    initial-cash: {amount: 25}
+                    min-deposit: off
+                """;
+        List<String> warnings = warningsMentioning("config/currencies.yml",
+                bootWith(new EconomyConfig(), new YamlConfiguration(), "en", yaml));
+
+        assertThat(warnings).hasSize(2);
+        assertThat(warnings.get(0)).contains("currencies.gems.initial-cash", "{amount=25}")
+                .doesNotContain("MemorySection");
+        assertThat(warnings.get(1)).contains("currencies.gems.min-deposit", "false");
+    }
+
+    @Test
+    void secondaryCurrencyTextAmountsWarnOncePerSetting() {
+        String yaml = """
+                currencies:
+                  coins:
+                    primary: true
+                  gems:
+                    initial-cash: '-1'
+                    min-deposit: NaN
+                    max-bank-balance: Infinity
+                  tokens:
+                    initial-cash: '25'
+                  points:
+                    initial-cash: 25
+                    min-deposit: 1.5
+                    max-bank-balance: -1
+                """;
+        List<String> warnings = warningsMentioning("config/currencies.yml",
+                bootWith(new EconomyConfig(), new YamlConfiguration(), "en", yaml));
+
+        assertThat(warnings).hasSize(4);
+        assertThat(warnings.get(0)).contains("currencies.gems.initial-cash", "-1", "default 0");
+        assertThat(warnings.get(1)).contains("currencies.gems.min-deposit", "NaN", "default 0");
+        assertThat(warnings.get(2)).contains("currencies.gems.max-bank-balance", "Infinity", "default -1");
+        assertThat(warnings.get(3)).contains("currencies.tokens.initial-cash", "25", "default 0");
+    }
+
     /**
      * UltiKits/UltiEconomy#25 follow-up (maintainer, 2026-09-24: "config.yml governs, warn when they
      * differ"): the primary currency has one wallet, governed by {@code config/config.yml}; a
@@ -424,6 +530,10 @@ class StartupWarningsTest extends com.ultikits.plugins.economy.testsupport.LiveE
             assertThat(plugin.registerSelf()).isTrue();
         }
 
+        return loggedWarnings(logger);
+    }
+
+    private static List<String> loggedWarnings(PluginLogger logger) {
         List<String> logged = new ArrayList<>();
         for (Invocation invocation : mockingDetails(logger).getInvocations()) {
             String method = invocation.getMethod().getName();

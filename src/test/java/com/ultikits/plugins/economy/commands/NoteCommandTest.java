@@ -28,16 +28,22 @@ import org.mockbukkit.mockbukkit.ServerMock;
 import org.mockbukkit.mockbukkit.entity.PlayerMock;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.Locale;
+import java.util.UUID;
 import java.util.logging.Handler;
 import java.util.logging.Level;
 import java.util.logging.LogRecord;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.spy;
 
 @UltiToolsTest(value = {VaultPresenceFixture.class, UltiEconomy.class}, config = @ConfigOverride(
         module = UltiEconomy.class, file = "config/currencies.yml", key = "currencies",
-        value = "{coins: {display-name: Coins, primary: true}, gems: {display-name: Gems, symbol: G}}"))
+        value = "{coins: {display-name: Coins, primary: true}, gems: {display-name: Gems, symbol: G, bank-enabled: true}}"))
 class NoteCommandTest {
     @Autowired private UltiEconomy module;
     @Autowired private NoteCommand command;
@@ -56,6 +62,38 @@ class NoteCommandTest {
         assertThat(economy.setCash(player.getUniqueId(), 2000, "gems")).isTrue();
         while (player.nextComponentMessage() != null) {
         }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"500", "20 gems"})
+    void fullStorageRefusesIssuance(String arguments, ServerMock server) {
+        var inventory = player.getInventory();
+        for (int slot = 0; slot < 36; slot++) {
+            inventory.setItem(slot, new ItemStack(Material.STONE, 64));
+        }
+        var before = inventory.getContents();
+        dispatch(server, arguments);
+        assertUntouchedBalances();
+        assertThat(inventory.getContents()).containsExactly(before);
+        assertThat(player.getWorld().getEntitiesByClass(org.bukkit.entity.Item.class)).isEmpty();
+        message("economy.note.inventory_full");
+    }
+
+    @Test
+    void rejectedInsertionDoesNotCharge() {
+        var recipient = spy(player);
+        var inventory = spy(player.getInventory());
+        doReturn(inventory).when(recipient).getInventory();
+        doAnswer(call -> {
+            var leftovers = new HashMap<Integer, ItemStack>();
+            leftovers.put(0, call.getArgument(0));
+            return leftovers;
+        }).when(inventory).addItem(any(ItemStack.class));
+
+        command.onCreateCurrencyNote(recipient, "20", "gems");
+        assertUntouchedBalances();
+        assertThat(inventory.isEmpty()).isTrue();
+        message("economy.note.inventory_full");
     }
 
     @ParameterizedTest
@@ -79,7 +117,8 @@ class NoteCommandTest {
     }
 
     @ParameterizedTest
-    @CsvSource({"abc,invalid_amount", "0,amount_not_positive", "3000,insufficient_balance"})
+    @CsvSource({"abc,invalid_amount", "100.000000000000001,invalid_amount", "NaN,invalid_amount", "Infinity,invalid_amount",
+            "-Infinity,invalid_amount", "1e309,invalid_amount", "0,amount_not_positive", "3000,insufficient_balance"})
     void refusesToIssueWithoutTakingCashOrCreatingItems(String amount, String reason, ServerMock server) {
         for (String suffix : new String[]{"", " gems"}) {
             dispatch(server, amount + suffix);
@@ -87,6 +126,36 @@ class NoteCommandTest {
             assertThat(player.getInventory().isEmpty()).isTrue();
             assertUntouchedBalances();
         }
+    }
+
+    @ParameterizedTest
+    @ValueSource(doubles = {Double.NaN, Double.POSITIVE_INFINITY, Double.NEGATIVE_INFINITY})
+    void rejectsNonFiniteAmountsInBothWallets(double amount, ServerMock server) {
+        var sender = player.getUniqueId();
+        var receiver = server.addPlayer().getUniqueId();
+        for (String currency : new String[]{"coins", "gems"}) {
+            assertThat(economy.depositToBank(sender, 500, currency)).as("fund %s bank", currency).isTrue();
+            assertThat(economy.setCash(receiver, 800, currency)).isTrue();
+            assertThat(economy.setBank(receiver, 300, currency)).isTrue();
+
+            assertRejected(sender, receiver, currency, economy.takeCash(sender, amount, currency));
+            assertRejected(sender, receiver, currency, economy.addCash(sender, amount, currency));
+            assertRejected(sender, receiver, currency, economy.setCash(sender, amount, currency));
+            assertRejected(sender, receiver, currency, economy.takeBank(sender, amount, currency));
+            assertRejected(sender, receiver, currency, economy.addBank(sender, amount, currency));
+            assertRejected(sender, receiver, currency, economy.setBank(sender, amount, currency));
+            assertRejected(sender, receiver, currency, economy.depositToBank(sender, amount, currency));
+            assertRejected(sender, receiver, currency, economy.withdrawFromBank(sender, amount, currency));
+            assertRejected(sender, receiver, currency, economy.transfer(sender, receiver, amount, currency));
+        }
+    }
+
+    private void assertRejected(UUID sender, UUID receiver, String currency, boolean accepted) {
+        assertThat(accepted).isFalse();
+        assertThat(economy.getCash(sender, currency)).isEqualTo(1500);
+        assertThat(economy.getBank(sender, currency)).isEqualTo(500);
+        assertThat(economy.getCash(receiver, currency)).isEqualTo(800);
+        assertThat(economy.getBank(receiver, currency)).isEqualTo(300);
     }
 
     @ParameterizedTest

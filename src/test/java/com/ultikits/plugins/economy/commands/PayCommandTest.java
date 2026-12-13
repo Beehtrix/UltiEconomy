@@ -53,13 +53,16 @@ class PayCommandTest {
     }
 
     @ParameterizedTest
-    @CsvSource({"abc,invalid_amount", "0,amount_not_positive", "-50,amount_not_positive"})
+    @CsvSource({"9007199254740993,invalid_amount", "100.000000000000001,invalid_amount",
+            "abc,invalid_amount", "0,amount_not_positive", "-50,amount_not_positive"})
     void bothFormsRefuseInvalidAmounts(String amount, String key, ServerMock server) {
-        dispatch(server, target.getName() + " " + amount);
-        assertReply("economy.error." + key);
-        dispatch(server, target.getName() + " " + amount + " gems");
-        assertReply("economy.error." + key);
-        assertThat(target.nextComponentMessage()).isNull();
+        setUpBalances();
+        for (String suffix : new String[]{"", " gems"}) {
+            dispatch(server, target.getName() + " " + amount + suffix);
+            assertReply("economy.error." + key);
+            assertThat(target.nextComponentMessage()).isNull();
+            assertBalancesUnchanged();
+        }
     }
 
     @ParameterizedTest
@@ -78,10 +81,7 @@ class PayCommandTest {
 
     @Test
     void anUnknownCurrencyIsRefusedWithoutMovingMoney(ServerMock server) {
-        assertThat(economy.setCash(sender.getUniqueId(), 1000)).isTrue();
-        assertThat(economy.setCash(target.getUniqueId(), 0)).isTrue();
-        assertThat(economy.setCash(sender.getUniqueId(), 1000, "gems")).isTrue();
-        assertThat(economy.setCash(target.getUniqueId(), 0, "gems")).isTrue();
+        setUpBalances();
         var storage = module.getDataOperator(CurrencyBalanceEntity.class);
         var count = storage.getAll().size();
 
@@ -90,6 +90,17 @@ class PayCommandTest {
         assertReply("economy.error.currency_not_found");
         assertThat(target.nextComponentMessage()).isNull();
         assertThat(storage.getAll()).hasSize(count);
+        assertBalancesUnchanged();
+    }
+
+    private void setUpBalances() {
+        assertThat(economy.setCash(sender.getUniqueId(), 1000)).isTrue();
+        assertThat(economy.setCash(target.getUniqueId(), 0)).isTrue();
+        assertThat(economy.setCash(sender.getUniqueId(), 1000, "gems")).isTrue();
+        assertThat(economy.setCash(target.getUniqueId(), 0, "gems")).isTrue();
+    }
+
+    private void assertBalancesUnchanged() {
         assertThat(economy.getCash(sender.getUniqueId())).isEqualTo(1000);
         assertThat(economy.getCash(target.getUniqueId())).isZero();
         assertThat(economy.getCash(sender.getUniqueId(), "gems")).isEqualTo(1000);

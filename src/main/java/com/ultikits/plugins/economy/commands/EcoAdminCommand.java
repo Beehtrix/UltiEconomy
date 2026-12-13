@@ -63,7 +63,9 @@ public class EcoAdminCommand extends BaseCommandExecutor {
             String formatted = economyService.formatAmount(amount);
             EconomyText.send(messages, sender, "economy.admin.gave", Arg.string("player", String.valueOf(target.getName())), Arg.component("amount", LegacyConfigText.text(formatted)));
         } else {
-            EconomyText.send(messages, sender, economyService.isLastChangeBusy() ? "economy.error.busy" : "economy.error.operation_failed");
+            EconomyText.send(messages, sender, economyService.isLastChangeInvalid()
+                    ? "economy.error.invalid_amount" : economyService.isLastChangeBusy()
+                    ? "economy.error.busy" : "economy.error.operation_failed");
         }
     }
 
@@ -84,7 +86,9 @@ public class EcoAdminCommand extends BaseCommandExecutor {
             String formatted = economyService.formatAmount(amount);
             EconomyText.send(messages, sender, "economy.admin.took", Arg.string("player", String.valueOf(target.getName())), Arg.component("amount", LegacyConfigText.text(formatted)));
         } else {
-            EconomyText.send(messages, sender, economyService.isLastChangeBusy() ? "economy.error.busy" : "economy.error.insufficient_balance");
+            EconomyText.send(messages, sender, economyService.isLastChangeInvalid()
+                    ? "economy.error.invalid_amount" : economyService.isLastChangeBusy()
+                    ? "economy.error.busy" : "economy.error.insufficient_balance");
         }
     }
 
@@ -105,7 +109,9 @@ public class EcoAdminCommand extends BaseCommandExecutor {
             String formatted = economyService.formatAmount(amount);
             EconomyText.send(messages, sender, "economy.admin.set", Arg.string("player", String.valueOf(target.getName())), Arg.component("amount", LegacyConfigText.text(formatted)));
         } else {
-            EconomyText.send(messages, sender, economyService.isLastChangeBusy() ? "economy.error.busy" : "economy.error.operation_failed");
+            EconomyText.send(messages, sender, economyService.isLastChangeInvalid()
+                    ? "economy.error.invalid_amount" : economyService.isLastChangeBusy()
+                    ? "economy.error.busy" : "economy.error.operation_failed");
         }
     }
 
@@ -153,7 +159,9 @@ public class EcoAdminCommand extends BaseCommandExecutor {
             String formatted = economyService.formatAmount(amount, currency.getId());
             EconomyText.send(messages, sender, "economy.admin.gave", Arg.string("player", String.valueOf(target.getName())), Arg.component("amount", LegacyConfigText.text(formatted)));
         } else {
-            EconomyText.send(messages, sender, economyService.isLastChangeBusy() ? "economy.error.busy" : "economy.error.operation_failed");
+            EconomyText.send(messages, sender, economyService.isLastChangeInvalid()
+                    ? "economy.error.invalid_amount" : economyService.isLastChangeBusy()
+                    ? "economy.error.busy" : "economy.error.operation_failed");
         }
     }
 
@@ -181,7 +189,9 @@ public class EcoAdminCommand extends BaseCommandExecutor {
             String formatted = economyService.formatAmount(amount, currency.getId());
             EconomyText.send(messages, sender, "economy.admin.took", Arg.string("player", String.valueOf(target.getName())), Arg.component("amount", LegacyConfigText.text(formatted)));
         } else {
-            EconomyText.send(messages, sender, economyService.isLastChangeBusy() ? "economy.error.busy" : "economy.error.insufficient_balance");
+            EconomyText.send(messages, sender, economyService.isLastChangeInvalid()
+                    ? "economy.error.invalid_amount" : economyService.isLastChangeBusy()
+                    ? "economy.error.busy" : "economy.error.insufficient_balance");
         }
     }
 
@@ -209,7 +219,9 @@ public class EcoAdminCommand extends BaseCommandExecutor {
             String formatted = economyService.formatAmount(amount, currency.getId());
             EconomyText.send(messages, sender, "economy.admin.set", Arg.string("player", String.valueOf(target.getName())), Arg.component("amount", LegacyConfigText.text(formatted)));
         } else {
-            EconomyText.send(messages, sender, economyService.isLastChangeBusy() ? "economy.error.busy" : "economy.error.operation_failed");
+            EconomyText.send(messages, sender, economyService.isLastChangeInvalid()
+                    ? "economy.error.invalid_amount" : economyService.isLastChangeBusy()
+                    ? "economy.error.busy" : "economy.error.operation_failed");
         }
     }
 
@@ -315,7 +327,7 @@ public class EcoAdminCommand extends BaseCommandExecutor {
 
     private double parseAmount(CommandSender sender, String amountStr) {
         try {
-            double amount = Double.parseDouble(amountStr);
+            double amount = CommandAmount.parse(amountStr);
             if (amount < 0) {
                 EconomyText.send(messages, sender, "economy.error.invalid_amount");
                 return -1;

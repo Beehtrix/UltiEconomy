@@ -17,11 +17,13 @@ import com.ultikits.ultitools.annotations.Service;
 import com.ultikits.ultitools.exceptions.DataAccessException;
 import com.ultikits.ultitools.exceptions.ErrorCode;
 import com.ultikits.ultitools.entities.WhereCondition;
+import com.ultikits.ultitools.interfaces.Cached;
 import com.ultikits.ultitools.interfaces.DataOperator;
 
 import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
 
+import java.math.BigDecimal;
 import java.text.DecimalFormat;
 import java.util.List;
 import java.util.OptionalDouble;
@@ -84,7 +86,7 @@ public class EconomyServiceImpl implements EconomyService {
         account = PlayerAccountEntity.builder()
                 .uuid(playerUuid.toString())
                 .playerName(playerName)
-                .cash(config.getInitialCash())
+                .cash(initialBalance(config.getInitialCash(), null))
                 .bank(0.0)
                 .build();
         dataOperator.insert(account);
@@ -94,6 +96,41 @@ public class EconomyServiceImpl implements EconomyService {
     @Override
     public boolean hasAccount(UUID playerUuid) {
         return getAccount(playerUuid) != null;
+    }
+
+    @Override
+    public boolean createAccountIfAbsent(UUID playerUuid, String playerName) {
+        if (!(dataOperator instanceof Cached)) {
+            return insertAccountIfAbsent(playerUuid, playerName);
+        }
+        // JSON silently ignores duplicate keys. Its transaction locks from the first read.
+        try {
+            return dataOperator.transaction(() -> insertAccountIfAbsent(playerUuid, playerName));
+        } catch (RuntimeException failure) {
+            throw failure;
+        } catch (Exception failure) {
+            throw new DataAccessException(ErrorCode.TRANSACTION_FAILED, "Account creation failed", failure);
+        }
+    }
+
+    private boolean insertAccountIfAbsent(UUID playerUuid, String playerName) {
+        if (hasAccount(playerUuid)) {
+            return false;
+        }
+
+        // Competing inserts must use the same primary key, even across servers.
+        String uuid = playerUuid.toString();
+        var account = new PlayerAccountEntity(uuid, playerName, initialBalance(config.getInitialCash(), null), 0.0);
+        account.setId(PrimaryWalletMerge.createdAccountId(uuid));
+        try {
+            dataOperator.insert(account);
+            return true;
+        } catch (RuntimeException failure) {
+            if (hasAccount(playerUuid)) {
+                return false;
+            }
+            throw failure;
+        }
     }
 
     @Override
@@ -116,8 +153,7 @@ public class EconomyServiceImpl implements EconomyService {
 
     @Override
     public boolean setCash(UUID playerUuid, double amount) {
-        lastChangeBusy.set(false); // the answer belongs to this change, not to an earlier one on this thread
-        if (amount < 0) {
+        if (!beginChange(amount) || amount < 0) {
             return false;
         }
         return changeAccount(playerUuid, getAccount(playerUuid), a -> {
@@ -128,8 +164,7 @@ public class EconomyServiceImpl implements EconomyService {
 
     @Override
     public boolean setBank(UUID playerUuid, double amount) {
-        lastChangeBusy.set(false); // the answer belongs to this change, not to an earlier one on this thread
-        if (amount < 0) {
+        if (!beginChange(amount) || amount < 0) {
             return false;
         }
         return changeAccount(playerUuid, getAccount(playerUuid), a -> {
@@ -145,8 +180,7 @@ public class EconomyServiceImpl implements EconomyService {
 
     @Override
     public OptionalDouble addCashWithBalance(UUID playerUuid, double amount) {
-        lastChangeBusy.set(false); // the answer belongs to this change, not to an earlier one on this thread
-        if (amount <= 0) {
+        if (!beginChange(amount) || amount <= 0) {
             return OptionalDouble.empty();
         }
         var written = changeAccount(playerUuid, getAccount(playerUuid), a -> {
@@ -158,8 +192,7 @@ public class EconomyServiceImpl implements EconomyService {
 
     @Override
     public boolean addBank(UUID playerUuid, double amount) {
-        lastChangeBusy.set(false); // the answer belongs to this change, not to an earlier one on this thread
-        if (amount <= 0) {
+        if (!beginChange(amount) || amount <= 0) {
             return false;
         }
         return changeAccount(playerUuid, getAccount(playerUuid), a -> {
@@ -175,8 +208,7 @@ public class EconomyServiceImpl implements EconomyService {
 
     @Override
     public OptionalDouble takeCashWithBalance(UUID playerUuid, double amount) {
-        lastChangeBusy.set(false); // the answer belongs to this change, not to an earlier one on this thread
-        if (amount <= 0) {
+        if (!beginChange(amount) || amount <= 0) {
             return OptionalDouble.empty();
         }
         var written = changeAccount(playerUuid, getAccount(playerUuid), a -> {
@@ -191,8 +223,7 @@ public class EconomyServiceImpl implements EconomyService {
 
     @Override
     public boolean takeBank(UUID playerUuid, double amount) {
-        lastChangeBusy.set(false); // the answer belongs to this change, not to an earlier one on this thread
-        if (amount <= 0) {
+        if (!beginChange(amount) || amount <= 0) {
             return false;
         }
         return changeAccount(playerUuid, getAccount(playerUuid), a -> {
@@ -223,7 +254,7 @@ public class EconomyServiceImpl implements EconomyService {
                 return 0.0;
             }
         }
-        return taxService.calculateTransactionTax(amount);
+        return exactDouble(taxService.calculateTransactionTax(BigDecimal.valueOf(amount)));
     }
 
     @Override
@@ -233,8 +264,7 @@ public class EconomyServiceImpl implements EconomyService {
 
     @Override
     public TransferReceipt transferWithReceipt(UUID from, UUID to, double amount) {
-        lastChangeBusy.set(false); // the answer belongs to this change, not to an earlier one on this thread
-        if (amount <= 0 || from.equals(to)) {
+        if (!beginChange(amount) || amount <= 0 || from.equals(to)) {
             return TransferReceipt.refused();
         }
         TransferReceipt receipt = inTransaction(dataOperator, () -> transferAccounts(from, to, amount));
@@ -242,6 +272,24 @@ public class EconomyServiceImpl implements EconomyService {
             depositTax(receipt.getTax(), getPrimaryCurrencyId());
         }
         return receipt;
+    }
+
+    // Check the decimal values that round-trip through storage on every conditional-write attempt.
+    private static double transferCash(double cash, double delta) {
+        return exactDouble(BigDecimal.valueOf(cash).add(BigDecimal.valueOf(delta)));
+    }
+
+    private static double exactDouble(BigDecimal expected) {
+        double updated = expected.doubleValue();
+        // Let change() classify overflow and restore the row before any write.
+        if (Double.isFinite(updated) && BigDecimal.valueOf(updated).compareTo(expected) != 0) {
+            throw new InexactTransfer();
+        }
+        return updated;
+    }
+
+    private static final class InexactTransfer extends RuntimeException {
+        private static final long serialVersionUID = 1L;
     }
 
     private TransferReceipt transferAccounts(UUID from, UUID to, double amount) {
@@ -254,21 +302,21 @@ public class EconomyServiceImpl implements EconomyService {
             return TransferReceipt.refused();
         }
         double tax = transactionTax(from, amount);
-        double received = amount - tax;
+        double received = transferCash(amount, -tax);
         // Both conditional writes belong to one storage transaction (#44). A refused credit must
         // abort the callback, not return normally and commit the debit.
         PlayerAccountEntity debited = changeAccount(from, sender, s -> {
             if (s.getCash() < amount) {
                 return false;
             }
-            s.setCash(s.getCash() - amount);
+            s.setCash(transferCash(s.getCash(), -amount));
             return true;
         });
         if (debited == null) {
             return TransferReceipt.refused();
         }
         if (!credited(() -> changeAccount(to, receiver, r -> {
-            r.setCash(r.getCash() + received);
+            r.setCash(transferCash(r.getCash(), received));
             return true;
         }), true)) {
             throw new TransferAborted();
@@ -276,40 +324,54 @@ public class EconomyServiceImpl implements EconomyService {
         return TransferReceipt.completed(received, tax);
     }
 
+    // Positive bank deltas deposit cash. Recheck both decimal balances on every write attempt.
+    private static <T> Change<T> bankMovement(Money<T> money, double bankDelta, double maxBalance) {
+        BigDecimal delta = BigDecimal.valueOf(bankDelta);
+        return row -> {
+            double cash = money.cash(row);
+            double bank = money.bank(row);
+            if (bankDelta > 0 ? cash < bankDelta : bank < -bankDelta) {
+                return false;
+            }
+            BigDecimal nextCash = BigDecimal.valueOf(cash).subtract(delta);
+            BigDecimal nextBank = BigDecimal.valueOf(bank).add(delta);
+            double updatedCash = nextCash.doubleValue();
+            double updatedBank = nextBank.doubleValue();
+            if (!Double.isFinite(updatedCash) || !Double.isFinite(updatedBank)
+                    || BigDecimal.valueOf(updatedCash).compareTo(nextCash) != 0
+                    || BigDecimal.valueOf(updatedBank).compareTo(nextBank) != 0) {
+                lastFailure.set(Failure.INVALID);
+                return false;
+            }
+            if (maxBalance <= 0 || updatedBank <= maxBalance) {
+                money.restore(row, updatedCash, updatedBank);
+                return true;
+            }
+            lastFailure.set(Failure.BANK_FULL);
+            return false;
+        };
+    }
+
     @Override
     public boolean depositToBank(UUID playerUuid, double amount) {
-        lastChangeBusy.set(false); // the answer belongs to this change, not to an earlier one on this thread
-        if (amount <= 0) {
+        if (!beginChange(amount) || amount <= 0) {
             return false;
         }
         if (amount < config.getMinDeposit()) {
             return false;
         }
         double maxBalance = config.getMaxBankBalance();
-        return changeAccount(playerUuid, getAccount(playerUuid), a -> {
-            if (a.getCash() < amount || (maxBalance > 0 && a.getBank() + amount > maxBalance)) {
-                return false;
-            }
-            a.setCash(a.getCash() - amount);
-            a.setBank(a.getBank() + amount);
-            return true;
-        }) != null;
+        return changeAccount(playerUuid, getAccount(playerUuid),
+                bankMovement(ACCOUNT_MONEY, amount, maxBalance)) != null;
     }
 
     @Override
     public boolean withdrawFromBank(UUID playerUuid, double amount) {
-        lastChangeBusy.set(false); // the answer belongs to this change, not to an earlier one on this thread
-        if (amount <= 0) {
+        if (!beginChange(amount) || amount <= 0) {
             return false;
         }
-        return changeAccount(playerUuid, getAccount(playerUuid), a -> {
-            if (a.getBank() < amount) {
-                return false;
-            }
-            a.setBank(a.getBank() - amount);
-            a.setCash(a.getCash() + amount);
-            return true;
-        }) != null;
+        return changeAccount(playerUuid, getAccount(playerUuid),
+                bankMovement(ACCOUNT_MONEY, -amount, -1)) != null;
     }
 
     private String formatNumber(double amount) {
@@ -381,7 +443,7 @@ public class EconomyServiceImpl implements EconomyService {
         balance = CurrencyBalanceEntity.builder()
                 .uuid(playerUuid.toString())
                 .currencyId(currencyId)
-                .cash(initialCash)
+                .cash(initialBalance(initialCash, currencyId))
                 .bank(0.0)
                 .build();
         currencyDataOperator.insert(balance);
@@ -425,11 +487,10 @@ public class EconomyServiceImpl implements EconomyService {
 
     @Override
     public boolean setCash(UUID playerUuid, double amount, String currencyId) {
-        lastChangeBusy.set(false); // the answer belongs to this change, not to an earlier one on this thread
         if (isPrimary(currencyId)) {
             return setCash(playerUuid, amount);
         }
-        if (amount < 0) {
+        if (!beginChange(amount) || amount < 0) {
             return false;
         }
         return changeBalance(playerUuid, currencyId, getBalance(playerUuid, currencyId), b -> {
@@ -440,11 +501,10 @@ public class EconomyServiceImpl implements EconomyService {
 
     @Override
     public boolean setBank(UUID playerUuid, double amount, String currencyId) {
-        lastChangeBusy.set(false); // the answer belongs to this change, not to an earlier one on this thread
         if (isPrimary(currencyId)) {
             return setBank(playerUuid, amount);
         }
-        if (amount < 0) {
+        if (!beginChange(amount) || amount < 0) {
             return false;
         }
         return changeBalance(playerUuid, currencyId, getBalance(playerUuid, currencyId), b -> {
@@ -455,11 +515,10 @@ public class EconomyServiceImpl implements EconomyService {
 
     @Override
     public boolean addCash(UUID playerUuid, double amount, String currencyId) {
-        lastChangeBusy.set(false); // the answer belongs to this change, not to an earlier one on this thread
         if (isPrimary(currencyId)) {
             return addCash(playerUuid, amount);
         }
-        if (amount <= 0) {
+        if (!beginChange(amount) || amount <= 0) {
             return false;
         }
         return changeBalance(playerUuid, currencyId, getBalance(playerUuid, currencyId), b -> {
@@ -470,11 +529,10 @@ public class EconomyServiceImpl implements EconomyService {
 
     @Override
     public boolean addBank(UUID playerUuid, double amount, String currencyId) {
-        lastChangeBusy.set(false); // the answer belongs to this change, not to an earlier one on this thread
         if (isPrimary(currencyId)) {
             return addBank(playerUuid, amount);
         }
-        if (amount <= 0) {
+        if (!beginChange(amount) || amount <= 0) {
             return false;
         }
         return changeBalance(playerUuid, currencyId, getBalance(playerUuid, currencyId), b -> {
@@ -485,11 +543,10 @@ public class EconomyServiceImpl implements EconomyService {
 
     @Override
     public boolean takeCash(UUID playerUuid, double amount, String currencyId) {
-        lastChangeBusy.set(false); // the answer belongs to this change, not to an earlier one on this thread
         if (isPrimary(currencyId)) {
             return takeCash(playerUuid, amount);
         }
-        if (amount <= 0) {
+        if (!beginChange(amount) || amount <= 0) {
             return false;
         }
         return changeBalance(playerUuid, currencyId, getBalance(playerUuid, currencyId), b -> {
@@ -503,11 +560,10 @@ public class EconomyServiceImpl implements EconomyService {
 
     @Override
     public boolean takeBank(UUID playerUuid, double amount, String currencyId) {
-        lastChangeBusy.set(false); // the answer belongs to this change, not to an earlier one on this thread
         if (isPrimary(currencyId)) {
             return takeBank(playerUuid, amount);
         }
-        if (amount <= 0) {
+        if (!beginChange(amount) || amount <= 0) {
             return false;
         }
         return changeBalance(playerUuid, currencyId, getBalance(playerUuid, currencyId), b -> {
@@ -526,11 +582,10 @@ public class EconomyServiceImpl implements EconomyService {
 
     @Override
     public TransferReceipt transferWithReceipt(UUID from, UUID to, double amount, String currencyId) {
-        lastChangeBusy.set(false); // the answer belongs to this change, not to an earlier one on this thread
         if (isPrimary(currencyId)) {
             return transferWithReceipt(from, to, amount);
         }
-        if (amount <= 0 || from.equals(to)) {
+        if (!beginChange(amount) || amount <= 0 || from.equals(to)) {
             return TransferReceipt.refused();
         }
         TransferReceipt receipt = inTransaction(currencyDataOperator,
@@ -551,20 +606,20 @@ public class EconomyServiceImpl implements EconomyService {
             return TransferReceipt.refused();
         }
         double tax = transactionTax(from, amount);
-        double received = amount - tax;
+        double received = transferCash(amount, -tax);
         // The same transaction boundary as the primary wallet: no compensating third write.
         CurrencyBalanceEntity debited = changeBalance(from, currencyId, sender, s -> {
             if (s.getCash() < amount) {
                 return false;
             }
-            s.setCash(s.getCash() - amount);
+            s.setCash(transferCash(s.getCash(), -amount));
             return true;
         });
         if (debited == null) {
             return TransferReceipt.refused();
         }
         if (!credited(() -> changeBalance(to, currencyId, receiver, r -> {
-            r.setCash(r.getCash() + received);
+            r.setCash(transferCash(r.getCash(), received));
             return true;
         }), false)) {
             throw new TransferAborted();
@@ -574,14 +629,13 @@ public class EconomyServiceImpl implements EconomyService {
 
     @Override
     public boolean depositToBank(UUID playerUuid, double amount, String currencyId) {
-        lastChangeBusy.set(false); // the answer belongs to this change, not to an earlier one on this thread
+        if (!beginChange(amount) || amount <= 0) {
+            return false;
+        }
         if (isPrimary(currencyId)) {
             // config.yml governs the primary currency: bank.enabled here, bank.min-deposit and
             // bank.max-balance in depositToBank(UUID, double).
             return config.isBankEnabled() && depositToBank(playerUuid, amount);
-        }
-        if (amount <= 0) {
-            return false;
         }
         CurrencyDefinition def = currencyManager != null ? currencyManager.getCurrency(currencyId) : null;
         if (def != null) {
@@ -593,34 +647,21 @@ public class EconomyServiceImpl implements EconomyService {
             }
         }
         double maxBalance = def != null ? def.getMaxBankBalance() : -1;
-        return changeBalance(playerUuid, currencyId, getBalance(playerUuid, currencyId), b -> {
-            if (b.getCash() < amount || (maxBalance > 0 && b.getBank() + amount > maxBalance)) {
-                return false;
-            }
-            b.setCash(b.getCash() - amount);
-            b.setBank(b.getBank() + amount);
-            return true;
-        }) != null;
+        return changeBalance(playerUuid, currencyId, getBalance(playerUuid, currencyId),
+                bankMovement(BALANCE_MONEY, amount, maxBalance)) != null;
     }
 
     @Override
     public boolean withdrawFromBank(UUID playerUuid, double amount, String currencyId) {
-        lastChangeBusy.set(false); // the answer belongs to this change, not to an earlier one on this thread
+        if (!beginChange(amount) || amount <= 0) {
+            return false;
+        }
         if (isPrimary(currencyId)) {
             // config.yml's bank.enabled governs the primary currency, as /withdraw <amount> applies it.
             return config.isBankEnabled() && withdrawFromBank(playerUuid, amount);
         }
-        if (amount <= 0) {
-            return false;
-        }
-        return changeBalance(playerUuid, currencyId, getBalance(playerUuid, currencyId), b -> {
-            if (b.getBank() < amount) {
-                return false;
-            }
-            b.setBank(b.getBank() - amount);
-            b.setCash(b.getCash() + amount);
-            return true;
-        }) != null;
+        return changeBalance(playerUuid, currencyId, getBalance(playerUuid, currencyId),
+                bankMovement(BALANCE_MONEY, -amount, -1)) != null;
     }
 
     @Override
@@ -646,12 +687,40 @@ public class EconomyServiceImpl implements EconomyService {
     /** How many times one balance change is attempted when another writer keeps changing the row. */
     private static final int MAX_WRITE_ATTEMPTS = 3;
 
-    /** Whether the last change on this thread gave up under contention; see {@link #isLastChangeBusy()} (static: test instances skip field initialisers, and the flag is per thread anyway). */
-    private static final ThreadLocal<Boolean> lastChangeBusy = ThreadLocal.withInitial(() -> Boolean.FALSE);
+    private double initialBalance(double cash, String currencyId) {
+        if (!Double.isFinite(cash)) {
+            boolean primary = currencyId == null;
+            var failure = new InvalidInitialCashException(primary ? getPrimaryCurrencyId() : currencyId, cash);
+            logWriteFailed(primary, Text.plain(failure.getMessage()));
+            throw failure;
+        }
+        return cash;
+    }
+
+    private enum Failure { NONE, BUSY, INVALID, BANK_FULL }
+
+    private static final ThreadLocal<Failure> lastFailure = ThreadLocal.withInitial(() -> Failure.NONE);
+
+    /** Reset the previous result even when this request is refused before reading a row. */
+    private static boolean beginChange(double amount) {
+        boolean finite = Double.isFinite(amount);
+        lastFailure.set(finite ? Failure.NONE : Failure.INVALID);
+        return finite;
+    }
 
     @Override
     public boolean isLastChangeBusy() {
-        return lastChangeBusy.get();
+        return lastFailure.get() == Failure.BUSY;
+    }
+
+    @Override
+    public boolean isLastChangeBankFull() {
+        return lastFailure.get() == Failure.BANK_FULL;
+    }
+
+    @Override
+    public boolean isLastChangeInvalid() {
+        return lastFailure.get() == Failure.INVALID;
     }
 
     /**
@@ -666,6 +735,8 @@ public class EconomyServiceImpl implements EconomyService {
             DataOperator<T> operator, Supplier<TransferReceipt> transfer) {
         try {
             return operator.transaction((java.util.concurrent.Callable<TransferReceipt>) transfer::get);
+        } catch (InexactTransfer inexact) {
+            return TransferReceipt.inexact();
         } catch (TransferAborted aborted) {
             return TransferReceipt.creditFailed();
         } catch (RuntimeException failure) {
@@ -689,8 +760,10 @@ public class EconomyServiceImpl implements EconomyService {
     private boolean credited(Supplier<?> credit, boolean accountRow) {
         try {
             return credit.get() != null;
+        } catch (InexactTransfer inexact) {
+            throw inexact;
         } catch (RuntimeException e) {
-            lastChangeBusy.set(false);
+            lastFailure.set(Failure.NONE);
             logWriteFailed(accountRow, Text.plain(String.valueOf(e.getMessage())));
             return false;
         }
@@ -779,7 +852,7 @@ public class EconomyServiceImpl implements EconomyService {
     private <T extends BaseDataEntity<String>> T change(T read, Supplier<T> reread, DataOperator<T> operator,
                                                        Money<T> money, Change<T> change, boolean accountRow) {
         T row = read;
-        lastChangeBusy.set(false);
+        lastFailure.set(Failure.NONE);
         for (int attempt = 1; ; attempt++) {
             if (row == null) {
                 if (attempt > 1) {
@@ -789,7 +862,16 @@ public class EconomyServiceImpl implements EconomyService {
             }
             double cash = money.cash(row);
             double bank = money.bank(row);
+            if (!Double.isFinite(cash) || !Double.isFinite(bank)) {
+                lastFailure.set(Failure.INVALID);
+                return null;
+            }
             if (!change.apply(row)) {
+                money.restore(row, cash, bank);
+                return null;
+            }
+            if (!Double.isFinite(money.cash(row)) || !Double.isFinite(money.bank(row))) {
+                lastFailure.set(Failure.INVALID);
                 money.restore(row, cash, bank);
                 return null;
             }
@@ -812,7 +894,7 @@ public class EconomyServiceImpl implements EconomyService {
             money.restore(row, cash, bank);
             if (attempt >= MAX_WRITE_ATTEMPTS) {
                 logWriteFailed(accountRow, Text.of(messages.key("economy.log.write_contended")));
-                lastChangeBusy.set(true);
+                lastFailure.set(Failure.BUSY);
                 return null;
             }
             row = reread.get();
@@ -832,7 +914,8 @@ public class EconomyServiceImpl implements EconomyService {
         Text reason = null;
         try {
             if (!taxService.depositToTreasury(tax, currencyId)) {
-                reason = Text.of(messages.key("economy.log.write_contended"));
+                reason = taxService.isLastWriteBusy() ? Text.of(messages.key("economy.log.write_contended"))
+                        : Text.of(messages.key("economy.error.invalid_amount"));
             }
         } catch (IllegalAccessException | RuntimeException e) {
             // A storage error here must not turn a completed transfer into an error for its caller,

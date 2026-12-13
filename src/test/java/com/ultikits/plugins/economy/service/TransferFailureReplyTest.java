@@ -71,7 +71,7 @@ class TransferFailureReplyTest {
         List<Arguments> cases = new ArrayList<>();
         for (String form : new String[]{"primary", "coins", "gems"}) {
             for (String language : new String[]{"en", "zh"}) {
-                for (String outcome : new String[]{"success", "insufficient", "throw", "after", "removed", "unreadable", "busy"}) {
+                for (String outcome : new String[]{"success", "insufficient", "inexact", "throw", "after", "removed", "unreadable", "busy"}) {
                     cases.add(Arguments.of(form, language, outcome));
                 }
             }
@@ -115,16 +115,17 @@ class TransferFailureReplyTest {
         int[] senderWrites = {0};
         if (named) intercept(balances, service.getBalance(target, "gems").getId(), outcome, senderWrites);
         else intercept(accounts, service.getAccount(target).getId(), outcome, senderWrites);
-        double amount = "insufficient".equals(outcome) ? 1001 : 100;
+        boolean inexact = "inexact".equals(outcome);
+        double amount = inexact ? 1e-15 : "insufficient".equals(outcome) ? 1001 : 100;
         if ("primary".equals(form)) command.onPay(steve, alex.getName(), String.valueOf(amount));
         else command.onPayWithCurrency(steve, alex.getName(), String.valueOf(amount), form);
         boolean success = "success".equals(outcome);
-        boolean creditFailed = !success && !"insufficient".equals(outcome);
+        boolean creditFailed = !success && !inexact && !"insufficient".equals(outcome);
         String formatted = "primary".equals(form) ? service.formatAmount(100) : service.formatAmount(100, form);
         // Assert persisted rollback before checking feedback, so RED demonstrates a message defect, not failed atomicity.
         assertThat(named ? service.getCash(sender, "gems") : service.getCash(sender)).isEqualTo(success ? 900 : 1000);
         assertThat(named ? service.getCash(target, "gems") : service.getCash(target)).isEqualTo(success ? 100 : 0);
-        assertThat(senderWrites[0]).isEqualTo("insufficient".equals(outcome) ? 0 : 1);
+        assertThat(senderWrites[0]).isEqualTo(inexact || "insufficient".equals(outcome) ? 0 : 1);
         var messages = module.getContext().getBean(Messages.class);
         var reply = new MessageAssertions(messages);
         if (success) {
@@ -132,7 +133,8 @@ class TransferFailureReplyTest {
             reply.assertMessage(steve, messages.key("economy.pay.sent"), rendered, Arg.string("player", alex.getName()));
             reply.assertMessage(alex, messages.key("economy.pay.received"), Arg.string("player", steve.getName()), rendered);
         } else {
-            String key = "busy".equals(outcome) ? "economy.error.busy"
+            String key = inexact ? "economy.error.invalid_amount"
+                    : "busy".equals(outcome) ? "economy.error.busy"
                     : creditFailed ? "economy.error.operation_failed" : "economy.error.insufficient_balance";
             reply.assertMessage(steve, messages.key(key));
         }
@@ -143,6 +145,7 @@ class TransferFailureReplyTest {
         TransferReceipt receipt = observed[0];
         assertThat(receipt).isNotNull();
         assertThat(receipt.isSuccess()).isEqualTo(success);
+        assertThat(receipt.isInexact()).isEqualTo(inexact);
         assertThat(receipt.isCreditFailed()).isEqualTo(creditFailed);
         assertThat(receipt.getCredited()).isEqualTo(success ? 100 : 0);
         assertThat(receipt.getTax()).isZero();

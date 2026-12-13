@@ -28,7 +28,14 @@ import org.bukkit.plugin.Plugin;
 import org.bukkit.plugin.ServicePriority;
 
 import java.io.File;
+import java.io.IOException;
+import java.io.InputStreamReader;
+import java.net.URISyntaxException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.UUID;
+import java.util.jar.JarFile;
 
 @UltiToolsModule
 public class UltiEconomy extends UltiToolsPlugin {
@@ -58,9 +65,7 @@ public class UltiEconomy extends UltiToolsPlugin {
         if (currencyManager == null) {
             synchronized (this) {
                 if (currencyManager == null) {
-                    File currenciesFile = getConfigFile("config/currencies.yml");
-                    YamlConfiguration yaml = YamlConfiguration.loadConfiguration(currenciesFile);
-                    CurrencyManager created = new CurrencyManager(yaml);
+                    CurrencyManager created = new CurrencyManager(loadCurrencies());
                     // config.yml owns the primary currency's name and symbol (UltiKits/UltiEconomy#32).
                     EconomyConfig config = getConfig(EconomyConfig.class);
                     if (config != null) {
@@ -71,6 +76,33 @@ public class UltiEconomy extends UltiToolsPlugin {
             }
         }
         return currencyManager;
+    }
+
+    private YamlConfiguration loadCurrencies() {
+        String path = "config/currencies.yml";
+        File file = getConfigFile(path);
+        if (!Files.notExists(file.toPath())) {
+            return YamlConfiguration.loadConfiguration(file);
+        }
+
+        // Before config extraction, read only this module's defaults. Modules share a class loader.
+        try {
+            Path source = Path.of(UltiEconomy.class.getProtectionDomain().getCodeSource().getLocation().toURI());
+            if (Files.isDirectory(source)) {
+                return YamlConfiguration.loadConfiguration(source.resolve(path).toFile());
+            }
+            try (JarFile jar = new JarFile(source.toFile())) {
+                var entry = jar.getJarEntry(path);
+                if (entry == null) {
+                    throw new IllegalStateException("Missing bundled " + path);
+                }
+                try (var reader = new InputStreamReader(jar.getInputStream(entry), StandardCharsets.UTF_8)) {
+                    return YamlConfiguration.loadConfiguration(reader);
+                }
+            }
+        } catch (IOException | URISyntaxException e) {
+            throw new IllegalStateException("Cannot read bundled " + path, e);
+        }
     }
 
     public MoneyNoteFactory getMoneyNoteFactory() {
@@ -107,15 +139,17 @@ public class UltiEconomy extends UltiToolsPlugin {
         // An interest rate, interest cap or transaction tax rate outside what the module can use falls back
         // to its default, now and after every reload (UltiKits/UltiEconomy#29); warned before the start-up
         // warnings print them.
-        configRangesWatch = ConfigRanges.watch(config, getLogger(), messages);
+        configRangesWatch = ConfigRanges.watch(config, getLogger(), messages, getCurrencyManager().getPrimaryCurrencyId());
         // Switches whose effect changed in 6.3.0 take the value on the operator's disk, which
         // they may never have chosen; say so once per boot (maintainer decision 2026-09-23).
         StartupWarnings.log(config, getLogger(), messages);
         StartupWarnings.logPrimaryCurrencyConflicts(config, getCurrencyManager(), getLogger(), messages);
         // A setting this module no longer reads that is still in the operator's file is named once per boot.
         RemovedConfigKeys.warnIfStillPresent(config, getLogger(), messages);
+        StartupWarnings.logRefusedInitialCash(getCurrencyManager(), getLogger(), messages);
         // A non-primary currency's bank cap that is neither -1 nor above 0 is refused (UltiKits/UltiEconomy#35).
         StartupWarnings.logRefusedCurrencyBankCaps(getCurrencyManager(), getLogger(), messages);
+        StartupWarnings.logNonNumericSettings(getCurrencyManager(), getLogger(), messages);
         vaultProvider = new VaultEconomyProvider(economyService, config, messages);
 
         Plugin vaultPlugin = Bukkit.getPluginManager().getPlugin("Vault");
