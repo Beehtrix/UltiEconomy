@@ -253,12 +253,12 @@ Both tasks are registered by the framework's `TaskManager` from a config-bound `
 method (UltiTools 6.3.0, UltiKits/UltiTools-Reborn#531), once when the module loads, on the main
 thread (a binding is sync only). The interval is read in seconds from `interest.interval` /
 `leaderboard.update-interval` in `config/config.yml`; the default lives only in the `EconomyConfig`
-field. Each registration logs one INFO line, `Registered config-bound @Scheduled task:
-<Class>.<method> (delay=<d>, period=<p>, async=false, config=EconomyConfig, periodKey=<key>=<n>s…)`.
+field. The original 7.1.0 log format omits the owner segment shown below. Each registration logs one INFO line, `Registered config-bound @Scheduled task:
+<Class>.<method> (owner: UltiTools-Economy) (delay=<d>, period=<p>, async=false, config=EconomyConfig, periodKey=<key>=<n>s…)`.
 `/ul reload UltiTools-Economy` does not register them again: it applies a changed interval to the
 running task, keeping its place in its cycle (the next run is the last run -- or, before the first,
 the load -- plus the new interval, or the next tick if that has passed), and logs one INFO line
-`rescheduled config-bound @Scheduled task <Class>.<method> after reload`; an unchanged value leaves
+`rescheduled config-bound @Scheduled task <Class>.<method> (owner: UltiTools-Economy) after reload`; an unchanged value leaves
 the task alone. A value below 1 or above 107374182 seconds refuses the module at load, naming the
 key; at reload it is not applied, the running value is kept and a WARNING names the key. Unloading
 the module (`/upm uninstall UltiTools-Economy`, server shutdown) cancels both through
