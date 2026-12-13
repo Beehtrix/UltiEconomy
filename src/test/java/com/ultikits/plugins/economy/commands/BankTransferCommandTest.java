@@ -93,6 +93,17 @@ class BankTransferCommandTest {
     }
 
     @Test
+    void minimumReplyGivesAnAcceptedCentAmount(ServerMock server) {
+        module.getConfig(EconomyConfig.class).setMinDeposit(100.196);
+        send(server, "deposit 100.19");
+        message("economy.deposit.below_minimum", Arg.component("amount", Component.text("$100.20")));
+        balances(null, 750, 750);
+        send(server, "deposit 100.20");
+        message("economy.deposit.success", Arg.component("amount", Component.text("$100.20")));
+        balances(null, 649.80, 850.20);
+    }
+
+    @Test
     void rejectsBelowMinimumAndReportsConfiguredMinimum(ServerMock server) {
         send(server, "deposit 50");
         message("economy.deposit.below_minimum", Arg.component("amount", Component.text("$100.00")));

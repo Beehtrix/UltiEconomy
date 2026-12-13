@@ -1,5 +1,6 @@
 package com.ultikits.plugins.economy.factory;
 
+import com.ultikits.plugins.economy.text.AmountFormat;
 import com.ultikits.plugins.economy.text.EconomyText;
 import com.ultikits.ultitools.abstracts.UltiToolsPlugin;
 import com.ultikits.ultitools.text.Arg;
@@ -47,7 +48,7 @@ public class MoneyNoteFactory {
 
     private void applyNoteData(ItemMeta meta, String currencyId, double amount, UUID creatorUuid, String creatorName,
                                Audience recipient) {
-        String formattedAmount = String.format("%.2f", amount);
+        String formattedAmount = AmountFormat.plain(amount);
         // A note is identified by its persistent data below, never by this text, so a note keeps
         // working when the server's language changes after it was made.
         var currency = Arg.string("currency", currencyId);

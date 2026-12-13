@@ -13,6 +13,9 @@ import com.ultikits.ultitools.annotations.command.*;
 import org.bukkit.command.CommandSender;
 import org.bukkit.entity.Player;
 
+import java.math.BigDecimal;
+import java.math.RoundingMode;
+
 @CmdExecutor(
         permission = "ultieconomy.deposit",
         description = "economy.help.deposit",
@@ -58,8 +61,12 @@ public class DepositCommand extends BaseCommandExecutor {
             return;
         }
 
-        if (amount < config.getMinDeposit()) {
-            String minFormatted = economyService.formatAmount(config.getMinDeposit());
+        double minimum = config.getMinDeposit();
+        if (amount < minimum) {
+            // A two-decimal suggestion must meet the exact configured minimum.
+            double suggested = Double.isFinite(minimum)
+                    ? BigDecimal.valueOf(minimum).setScale(2, RoundingMode.CEILING).doubleValue() : minimum;
+            String minFormatted = economyService.formatAmount(suggested);
             EconomyText.send(messages, player, "economy.deposit.below_minimum", Arg.component("amount", LegacyConfigText.text(minFormatted)));
             return;
         }

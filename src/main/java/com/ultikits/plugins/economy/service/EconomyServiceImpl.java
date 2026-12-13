@@ -1,5 +1,6 @@
 package com.ultikits.plugins.economy.service;
 
+import com.ultikits.plugins.economy.text.AmountFormat;
 import com.ultikits.plugins.economy.text.EconomyText;
 import com.ultikits.ultitools.text.Arg;
 import com.ultikits.ultitools.text.Messages;
@@ -25,6 +26,7 @@ import org.bukkit.entity.Player;
 import java.math.BigDecimal;
 import java.text.DecimalFormat;
 import java.util.List;
+import java.util.OptionalDouble;
 import java.util.UUID;
 import java.util.function.Supplier;
 
@@ -173,13 +175,19 @@ public class EconomyServiceImpl implements EconomyService {
 
     @Override
     public boolean addCash(UUID playerUuid, double amount) {
+        return addCashWithBalance(playerUuid, amount).isPresent();
+    }
+
+    @Override
+    public OptionalDouble addCashWithBalance(UUID playerUuid, double amount) {
         if (!beginChange(amount) || amount <= 0) {
-            return false;
+            return OptionalDouble.empty();
         }
-        return changeAccount(playerUuid, getAccount(playerUuid), a -> {
+        var written = changeAccount(playerUuid, getAccount(playerUuid), a -> {
             a.setCash(a.getCash() + amount);
             return true;
-        }) != null;
+        });
+        return written == null ? OptionalDouble.empty() : OptionalDouble.of(written.getCash());
     }
 
     @Override
@@ -195,16 +203,22 @@ public class EconomyServiceImpl implements EconomyService {
 
     @Override
     public boolean takeCash(UUID playerUuid, double amount) {
+        return takeCashWithBalance(playerUuid, amount).isPresent();
+    }
+
+    @Override
+    public OptionalDouble takeCashWithBalance(UUID playerUuid, double amount) {
         if (!beginChange(amount) || amount <= 0) {
-            return false;
+            return OptionalDouble.empty();
         }
-        return changeAccount(playerUuid, getAccount(playerUuid), a -> {
+        var written = changeAccount(playerUuid, getAccount(playerUuid), a -> {
             if (a.getCash() < amount) {
                 return false;
             }
             a.setCash(a.getCash() - amount);
             return true;
-        }) != null;
+        });
+        return written == null ? OptionalDouble.empty() : OptionalDouble.of(written.getCash());
     }
 
     @Override
@@ -360,9 +374,13 @@ public class EconomyServiceImpl implements EconomyService {
                 bankMovement(ACCOUNT_MONEY, -amount, -1)) != null;
     }
 
+    private String formatNumber(double amount) {
+        return decimalFormat.format(AmountFormat.truncate(amount));
+    }
+
     @Override
     public String formatAmount(double amount) {
-        return config.getCurrencySymbol() + decimalFormat.format(amount);
+        return config.getCurrencySymbol() + formatNumber(amount);
     }
 
     // --- Currency-aware methods ---
@@ -651,10 +669,10 @@ public class EconomyServiceImpl implements EconomyService {
         if (currencyManager != null) {
             CurrencyDefinition def = currencyManager.getCurrency(currencyId);
             if (def != null) {
-                return def.getSymbol() + decimalFormat.format(amount);
+                return def.getSymbol() + formatNumber(amount);
             }
         }
-        return decimalFormat.format(amount);
+        return formatNumber(amount);
     }
 
     @Override

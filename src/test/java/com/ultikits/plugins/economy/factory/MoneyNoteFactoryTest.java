@@ -24,6 +24,18 @@ class MoneyNoteFactoryTest extends LiveEconomy {
     private UltiEconomy module;
 
     @Test
+    void fractionalNoteKeepsExactValueAndDisplaysSpendableCents(ServerMock server) {
+        var player = server.addPlayer();
+        player.setLocale(Locale.US);
+        var factory = module.getMoneyNoteFactory();
+        var note = factory.createNote("gems", 0.196, player.getUniqueId(), player.getName(), player);
+
+        assertThat(factory.getNoteValue(note)).isEqualTo(0.196);
+        assertThat(note.getItemMeta().displayName()).isEqualTo(item("[Money Note] 0.19 gems", NamedTextColor.GOLD));
+        assertThat(note.getItemMeta().lore()).contains(item("Value: 0.19", NamedTextColor.GRAY));
+    }
+
+    @Test
     void displaysCurrencyValueAndLiteralCreatorInTheRecipientsLanguage(ServerMock server) {
         var player = server.addPlayer();
         var factory = module.getMoneyNoteFactory();
