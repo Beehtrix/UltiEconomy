@@ -14,6 +14,8 @@ import com.ultikits.ultitools.testkit.text.MessageAssertions;
 import com.ultikits.ultitools.text.Arg;
 import com.ultikits.ultitools.text.Messages;
 import net.kyori.adventure.text.Component;
+import com.ultikits.ultitools.scheduling.Scheduler;
+import com.ultikits.ultitools.scheduling.TaskContext;
 import org.bukkit.Bukkit;
 import org.bukkit.Server;
 import org.bukkit.configuration.file.YamlConfiguration;
@@ -432,12 +434,31 @@ class InterestServiceTest extends com.ultikits.plugins.economy.testsupport.LiveE
         void enabledRunPays() throws Exception {
             config.setInterestEnabled(true);
             when(dataOperator.getAll()).thenReturn(Collections.singletonList(saver));
+            var scheduler = mock(Scheduler.class);
+            var worker = mock(TaskContext.class);
+            var global = mock(TaskContext.class);
+            when(plugin.getContext().getBean(Scheduler.class)).thenReturn(scheduler);
+            when(scheduler.async()).thenReturn(worker);
+            when(scheduler.global()).thenReturn(global);
+            var recipient = mock(org.bukkit.entity.Player.class);
+            when(recipient.getUniqueId()).thenReturn(playerOneId);
             try (MockedStatic<Bukkit> bukkit = mockStatic(Bukkit.class)) {
-                bukkit.when(() -> Bukkit.getPlayer(any(UUID.class))).thenReturn(null);
+                bukkit.when(Bukkit::getOnlinePlayers).thenReturn(List.of(recipient));
                 service.payInterestIfEnabled();
             }
-
-            assertPrimaryBankWritten(playerOneId, 10300.0);
+            verify(dataOperator, never()).getAll();
+            service.payInterestIfEnabled();
+            var job = ArgumentCaptor.forClass(Runnable.class);
+            verify(worker).execute(job.capture());
+            config.setInterestEnabled(false);
+            try (MockedStatic<Bukkit> bukkit = mockStatic(Bukkit.class)) {
+                job.getValue().run();
+                assertPrimaryBankWritten(playerOneId, 10300.0);
+                bukkit.verifyNoInteractions();
+                verify(global).execute(job.capture());
+                job.getValue().run();
+                bukkit.verify(() -> Bukkit.getPlayer(playerOneId));
+            }
         }
 
         @Test

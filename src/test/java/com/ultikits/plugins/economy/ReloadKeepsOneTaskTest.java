@@ -45,15 +45,16 @@ class ReloadKeepsOneTaskTest {
         assertThat(economy.setBank(uuid, 1000)).isTrue();
         var clock = new TestTime(server);
         var interest = InterestService.class.getMethod("payInterestIfEnabled").getAnnotation(Scheduled.class);
-        var update = LeaderboardService.class.getMethod("refreshAll").getAnnotation(Scheduled.class);
+        var update = LeaderboardService.class.getMethod("scheduleRefresh").getAnnotation(Scheduled.class);
 
         clock.advanceTicksFor(1, update);
+        WorkerTicks.finish(server, () -> leaderboard.getPlayerRank(uuid) == 1);
         assertThat(leaderboard.getPlayerRank(uuid)).isEqualTo(1);
         var challenger = UUID.randomUUID();
         economy.getOrCreateAccount(challenger, "Challenger");
         assertThat(economy.setCash(challenger, 10000)).isTrue();
 
-        clock.advanceTicksFor(4, interest);
+        clock.advanceTicksFor(2, interest);
         reload(server, 2);
         clock.advanceTicksFor(5, interest);
         reload(server, 2);
@@ -61,17 +62,20 @@ class ReloadKeepsOneTaskTest {
         clock.advanceTicksFor(9, update);
         assertThat(leaderboard.getPlayerRank(challenger)).isEqualTo(-1);
         clock.advanceTicksFor(2, update);
+        WorkerTicks.finish(server, () -> leaderboard.getPlayerRank(challenger) == 1);
         assertThat(leaderboard.getPlayerRank(challenger)).isEqualTo(1);
-        clock.advanceTicksFor(18, interest);
+        clock.advanceTicksFor(16, interest);
         assertThat(economy.getBank(uuid)).isEqualTo(1000);
         clock.advanceTicksFor(1, interest);
+        WorkerTicks.finish(server, () -> economy.getBank(uuid) == 1030);
         assertThat(economy.getBank(uuid)).isEqualTo(1030);
 
-        clock.advanceTicksFor(5, interest);
+        clock.advanceTicksFor(3, interest);
         reload(server, 1);
         clock.advanceTicksFor(14, interest);
         assertThat(economy.getBank(uuid)).isEqualTo(1030);
         clock.advanceTicksFor(1, interest);
+        WorkerTicks.finish(server, () -> economy.getBank(uuid) == 1060.9);
         assertThat(economy.getBank(uuid)).isEqualTo(1060.9);
 
         assertThat(economy.setBank(uuid, 10000)).isTrue();
@@ -92,15 +96,17 @@ class ReloadKeepsOneTaskTest {
     }
 
     private void verifyInterestSwitch(ServerMock server, UUID uuid, TestTime clock, Scheduled interest) throws Exception {
-        clock.advanceTicksFor(20, interest);
+        clock.advanceTicksFor(18, interest);
+        WorkerTicks.finish(server, () -> economy.getBank(uuid) == 10300);
         assertThat(economy.getBank(uuid)).isEqualTo(10300);
         reloadInterestSwitch(server, false);
-        clock.advanceTicksFor(20, interest);
+        clock.advanceTicksFor(18, interest);
         assertThat(economy.getBank(uuid)).isEqualTo(10300);
         reloadInterestSwitch(server, true);
         clock.advanceTicksFor(19, interest);
         assertThat(economy.getBank(uuid)).isEqualTo(10300);
         clock.advanceTicksFor(1, interest);
+        WorkerTicks.finish(server, () -> economy.getBank(uuid) == 10609);
         assertThat(economy.getBank(uuid)).isEqualTo(10609);
     }
 

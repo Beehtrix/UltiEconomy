@@ -43,6 +43,12 @@ public class UltiEconomy extends UltiToolsPlugin {
     @Autowired
     private Messages messages;
 
+    private volatile boolean unloading;
+
+    public boolean isUnloading() {
+        return unloading;
+    }
+
     private VaultEconomyProvider vaultProvider;
     // Created only when PlaceholderAPI is installed; unregistered again on unload (UltiKits/UltiEconomy#23).
     // Held as Object, not EconomyPlaceholderExpansion (UltiKits/UltiEconomy#34): the framework's
@@ -171,6 +177,7 @@ public class UltiEconomy extends UltiToolsPlugin {
 
     @Override
     protected void onUnregister() {
+        unloading = true;
         if (vaultProvider != null) {
             Bukkit.getServicesManager().unregister(Economy.class, vaultProvider);
         }

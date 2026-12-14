@@ -41,7 +41,7 @@ class ScheduledBindingTest {
     @Test
     @DisplayName("the leaderboard refresh binds its period to leaderboard.update-interval and runs at load, sync, with no literal")
     void leaderboardRefreshIsBoundToItsInterval() throws Exception {
-        Scheduled scheduled = LeaderboardService.class.getDeclaredMethod("refreshAll")
+        Scheduled scheduled = LeaderboardService.class.getDeclaredMethod("scheduleRefresh")
                 .getAnnotation(Scheduled.class);
 
         assertThat(scheduled).isNotNull();

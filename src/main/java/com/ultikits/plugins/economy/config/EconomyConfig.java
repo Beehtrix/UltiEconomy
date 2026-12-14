@@ -79,7 +79,7 @@ public class EconomyConfig extends AbstractConfigEntity {
 
     /**
      * Seconds between leaderboard refreshes; the first runs at load. Bound to
-     * {@code LeaderboardService#refreshAll} (UltiKits/UltiTools-Reborn#531): 1 to 107374182.
+     * {@code LeaderboardService#scheduleRefresh} (UltiKits/UltiTools-Reborn#531): 1 to 107374182.
      */
     @ConfigEntry(path = "leaderboard.update-interval", comment = "{economy.config.comment.leaderboard.update_interval}")
     private int leaderboardUpdateInterval = 60;

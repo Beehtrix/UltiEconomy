@@ -24,6 +24,7 @@ import static org.assertj.core.api.Assertions.within;
         @ConfigOverride(module = UltiEconomy.class, entity = EconomyConfig.class, key = "interest.rate", value = "0.03"),
         @ConfigOverride(module = UltiEconomy.class, entity = EconomyConfig.class, key = "bank.max-balance", value = "-1")
 })
+@org.junit.jupiter.api.TestMethodOrder(org.junit.jupiter.api.MethodOrderer.OrderAnnotation.class)
 class EconomyScheduleIntegrationTest {
     @Autowired
     private EconomyService economy;
@@ -32,7 +33,8 @@ class EconomyScheduleIntegrationTest {
     private UltiEconomy module;
 
     @Test
-    void interestIsCommittedOnItsDueTickBeforeTheNextDeposit(ServerMock server) throws NoSuchMethodException {
+    @org.junit.jupiter.api.Order(1)
+    void interestStartsOnItsDueTickAndNotifiesAfterCommit(ServerMock server) throws NoSuchMethodException {
         var player = server.addPlayer();
         var uuid = player.getUniqueId();
         economy.getOrCreateAccount(uuid, player.getName());
@@ -48,6 +50,7 @@ class EconomyScheduleIntegrationTest {
         assertThat(player.nextComponentMessage()).isNull();
 
         time.advanceTicksFor(1, schedule);
+        WorkerTicks.finish(server, () -> economy.getBank(uuid) == 1030);
         assertThat(economy.getBank(uuid)).isEqualTo(1030);
         var messages = module.getContext().getBean(Messages.class);
         new MessageAssertions(messages).assertMessage(player, messages.key("economy.interest.received"),
@@ -66,6 +69,7 @@ class EconomyScheduleIntegrationTest {
 
         var schedule = InterestService.class.getMethod("payInterestIfEnabled").getAnnotation(Scheduled.class);
         new TestTime(server).advanceTicksFor(20, schedule);
+        WorkerTicks.finish(server, () -> economy.getBank(uuid) > 1234.56);
 
         assertThat(economy.getBank(uuid)).isCloseTo(1271.5968, within(1e-9));
     }

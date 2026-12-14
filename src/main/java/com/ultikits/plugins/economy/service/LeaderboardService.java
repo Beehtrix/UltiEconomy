@@ -9,66 +9,78 @@ import com.ultikits.ultitools.abstracts.UltiToolsPlugin;
 import com.ultikits.ultitools.annotations.Scheduled;
 import com.ultikits.ultitools.annotations.Service;
 import com.ultikits.ultitools.interfaces.DataOperator;
+import com.ultikits.ultitools.scheduling.Scheduler;
 import lombok.Getter;
 
 import java.util.*;
-import java.util.stream.Collectors;
 
 @Service
 public class LeaderboardService {
 
-    private EconomyConfig config;
+    private final UltiToolsPlugin plugin;
+    private final ScheduledWork refreshes = new ScheduledWork();
     private DataOperator<PlayerAccountEntity> dataOperator;
     private DataOperator<CurrencyBalanceEntity> currencyDataOperator;
     private CurrencyManager currencyManager;
-    private volatile List<LeaderboardEntry> cachedLeaderboard = Collections.emptyList();
-    private volatile Map<String, List<LeaderboardEntry>> currencyLeaderboards = Collections.emptyMap();
+    private volatile Rankings rankings = new Rankings(List.of(), Map.of());
+
+    private record Rankings(List<LeaderboardEntry> primary, Map<String, List<LeaderboardEntry>> currencies) {
+        List<LeaderboardEntry> forCurrency(String id) {
+            var entries = id == null ? null : currencies.get(id);
+            return entries == null || entries.isEmpty() ? primary : entries;
+        }
+    }
 
     public LeaderboardService(UltiToolsPlugin plugin) {
-        this.config = plugin.getConfig(EconomyConfig.class);
+        this.plugin = plugin;
         this.dataOperator = plugin.getDataOperator(PlayerAccountEntity.class);
         this.currencyDataOperator = plugin.getDataOperator(CurrencyBalanceEntity.class);
         this.currencyManager = ((UltiEconomy) plugin).getCurrencyManager();
     }
 
-    /**
-     * The scheduled refresh: rebuilds the primary leaderboard and every configured currency's own
-     * leaderboard (UltiKits/UltiEconomy#15). Runs once as soon as the module has loaded, so the rank
-     * and top-N placeholders are filled from the start, and then every
-     * {@code leaderboard.update-interval} seconds, bound through the framework's config-bound
-     * {@code @Scheduled} (UltiKits/UltiTools-Reborn#531). Before this
-     * release nothing called either refresh method and every such placeholder read an empty cache.
-     *
-     * <p>Runs on the main thread, like the rest of this module's data access, and reads each table
-     * once per run however many currencies are configured. It only reads and then swaps the two
-     * volatile snapshots, so readers never see a half-built list.
-     */
+    /** The config-bound trigger runs on the server. Currency presentation can read live config. */
     @Scheduled(config = EconomyConfig.class, periodKey = "leaderboard.update-interval")
+    public void scheduleRefresh() {
+        var currencies = currencies();
+        refreshes.submit(plugin.getContext().getBean(Scheduler.class).async(), () -> rebuild(currencies));
+    }
+
+    /** Direct callers still receive a completed refresh before this returns. */
     public void refreshAll() {
-        List<PlayerAccountEntity> accounts = dataOperator.getAll();
-        cachedLeaderboard = primaryEntries(accounts);
-        if (currencyManager == null || currencyDataOperator == null) {
+        rebuild(currencies());
+    }
+
+    private Collection<CurrencyDefinition> currencies() {
+        return currencyManager == null ? List.of() : currencyManager.getAllCurrencies();
+    }
+
+    // Serialize writers only. Readers retain the previous complete snapshot during either scan.
+    private synchronized void rebuild(Collection<CurrencyDefinition> currencies) {
+        List<PlayerAccountEntity> accounts = WalletScan.read(dataOperator);
+        var primary = primaryEntries(accounts);
+        if (currencies.isEmpty() || currencyDataOperator == null) {
+            rankings = new Rankings(primary, rankings.currencies());
             return;
         }
         Map<String, String> nameMap = nameMap(accounts);
-        List<CurrencyBalanceEntity> balances = currencyDataOperator.getAll();
-        Map<String, List<LeaderboardEntry>> updated = new HashMap<>(currencyLeaderboards);
+        List<CurrencyBalanceEntity> balances = WalletScan.read(currencyDataOperator);
+        Map<String, List<LeaderboardEntry>> updated = new HashMap<>(rankings.currencies());
         String primaryId = currencyManager.getPrimaryCurrencyId();
-        for (CurrencyDefinition currency : currencyManager.getAllCurrencies()) {
+        for (CurrencyDefinition currency : currencies) {
             // The primary currency's one wallet is the account row, so its named board is the
             // primary board (UltiKits/UltiEconomy#25).
             updated.put(currency.getId(), primaryId.equals(currency.getId())
-                    ? cachedLeaderboard
+                    ? primary
                     : currencyEntries(currency.getId(), balances, nameMap));
         }
-        currencyLeaderboards = Collections.unmodifiableMap(updated);
+        rankings = new Rankings(primary, Map.copyOf(updated));
     }
 
     /**
      * Refreshes the leaderboard cache from the database.
      */
-    public void refreshLeaderboard() {
-        cachedLeaderboard = primaryEntries(dataOperator.getAll());
+    public synchronized void refreshLeaderboard() {
+        rankings = new Rankings(primaryEntries(WalletScan.read(dataOperator)), rankings.currencies());
     }
 
     /**
@@ -76,24 +88,24 @@ public class LeaderboardService {
      * Builds a UUID→playerName map from primary accounts, then filters
      * currency balances by currencyId and sorts by total wealth.
      */
-    public void refreshCurrencyLeaderboard(String currencyId) {
+    public synchronized void refreshCurrencyLeaderboard(String currencyId) {
         if (currencyDataOperator == null) {
             return;
         }
         List<LeaderboardEntry> entries = currencyManager != null
                 && currencyManager.getPrimaryCurrencyId().equals(currencyId)
-                ? primaryEntries(dataOperator.getAll())
-                : currencyEntries(currencyId, currencyDataOperator.getAll(), nameMap(dataOperator.getAll()));
-        Map<String, List<LeaderboardEntry>> updated = new HashMap<>(currencyLeaderboards);
+                ? primaryEntries(WalletScan.read(dataOperator))
+                : currencyEntries(currencyId, WalletScan.read(currencyDataOperator), nameMap(WalletScan.read(dataOperator)));
+        Map<String, List<LeaderboardEntry>> updated = new HashMap<>(rankings.currencies());
         updated.put(currencyId, entries);
-        currencyLeaderboards = Collections.unmodifiableMap(updated);
+        rankings = new Rankings(rankings.primary(), Map.copyOf(updated));
     }
 
     private static List<LeaderboardEntry> primaryEntries(List<PlayerAccountEntity> accounts) {
         return accounts.stream()
                 .map(a -> new LeaderboardEntry(a.getUuid(), a.getPlayerName(), a.getTotalWealth()))
                 .sorted(Comparator.comparingDouble(LeaderboardEntry::getTotalWealth).reversed())
-                .collect(Collectors.toList());
+                .toList();
     }
 
     private static Map<String, String> nameMap(List<PlayerAccountEntity> accounts) {
@@ -114,14 +126,17 @@ public class LeaderboardService {
                         nameMap.getOrDefault(b.getUuid(), b.getUuid()),
                         b.getTotalWealth()))
                 .sorted(Comparator.comparingDouble(LeaderboardEntry::getTotalWealth).reversed())
-                .collect(Collectors.toList());
+                .toList();
     }
 
     /**
      * Returns the top N players from the cached leaderboard.
      */
     public List<LeaderboardEntry> getTopPlayers(int count) {
-        List<LeaderboardEntry> snapshot = cachedLeaderboard;
+        return getTopPlayers(count, rankings.primary());
+    }
+
+    private static List<LeaderboardEntry> getTopPlayers(int count, List<LeaderboardEntry> snapshot) {
         if (count >= snapshot.size()) {
             return new ArrayList<>(snapshot);
         }
@@ -132,8 +147,11 @@ public class LeaderboardService {
      * Returns a player's 1-based rank, or -1 if not found.
      */
     public int getPlayerRank(UUID playerUuid) {
+        return getPlayerRank(playerUuid, rankings.primary());
+    }
+
+    private static int getPlayerRank(UUID playerUuid, List<LeaderboardEntry> snapshot) {
         String uuidStr = playerUuid.toString();
-        List<LeaderboardEntry> snapshot = cachedLeaderboard;
         for (int i = 0; i < snapshot.size(); i++) {
             if (uuidStr.equals(snapshot.get(i).getUuid())) {
                 return i + 1;
@@ -147,31 +165,14 @@ public class LeaderboardService {
      * Falls back to primary leaderboard if no per-currency data available.
      */
     public List<LeaderboardEntry> getTopPlayers(int count, String currencyId) {
-        List<LeaderboardEntry> snapshot = currencyLeaderboards.getOrDefault(currencyId, Collections.emptyList());
-        if (snapshot.isEmpty()) {
-            return getTopPlayers(count);
-        }
-        if (count >= snapshot.size()) {
-            return new ArrayList<>(snapshot);
-        }
-        return new ArrayList<>(snapshot.subList(0, count));
+        return getTopPlayers(count, rankings.forCurrency(currencyId));
     }
 
     /**
      * Returns a player's 1-based rank for a specific currency, or -1 if not found.
      */
     public int getPlayerRank(UUID playerUuid, String currencyId) {
-        String uuidStr = playerUuid.toString();
-        List<LeaderboardEntry> snapshot = currencyLeaderboards.getOrDefault(currencyId, Collections.emptyList());
-        if (snapshot.isEmpty()) {
-            return getPlayerRank(playerUuid);
-        }
-        for (int i = 0; i < snapshot.size(); i++) {
-            if (uuidStr.equals(snapshot.get(i).getUuid())) {
-                return i + 1;
-            }
-        }
-        return -1;
+        return getPlayerRank(playerUuid, rankings.forCurrency(currencyId));
     }
 
     @Getter

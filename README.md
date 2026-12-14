@@ -115,7 +115,7 @@ Rollback requires stopping the server and restoring the matched pre-upgrade JARs
 - `@UltiToolsModule` plugin registration
 - `@CmdExecutor` / `@CmdMapping` command system
 - `@ConfigEntity` / `@ConfigEntry` config management
-- Config-bound `@Scheduled` for synchronous interest payments and leaderboard refreshes
+- Config-bound `@Scheduled` triggers run on the server thread. Interest processing and leaderboard refreshes run asynchronously. Each job skips triggers while its previous run is active. Rankings update when a refresh completes.
 - `BaseDataEntity<String>` + `@Table` / `@Column` ORM
 - Query DSL (`operator.query().where("x").eq(y).list()`)
 - `DataOperator<T>` for account persistence

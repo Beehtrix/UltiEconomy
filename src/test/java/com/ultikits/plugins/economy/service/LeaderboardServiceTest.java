@@ -5,6 +5,11 @@ import com.ultikits.plugins.economy.config.EconomyConfig;
 import com.ultikits.plugins.economy.entity.CurrencyBalanceEntity;
 import com.ultikits.plugins.economy.entity.PlayerAccountEntity;
 import com.ultikits.ultitools.interfaces.DataOperator;
+import com.ultikits.plugins.economy.UltiEconomy;
+import com.ultikits.ultitools.annotations.Scheduled;
+import com.ultikits.ultitools.scheduling.Scheduler;
+import com.ultikits.ultitools.scheduling.TaskContext;
+import org.mockito.ArgumentCaptor;
 import org.bukkit.configuration.file.YamlConfiguration;
 import org.junit.jupiter.api.*;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -15,7 +20,8 @@ import java.io.StringReader;
 import java.util.*;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.mockito.Mockito.when;
+import static org.mockito.Mockito.*;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 @DisplayName("LeaderboardService")
 @ExtendWith(MockitoExtension.class)
@@ -49,6 +55,51 @@ class LeaderboardServiceTest {
         YamlConfiguration yaml = YamlConfiguration.loadConfiguration(new StringReader(CURRENCIES_YAML));
         currencyManager = new CurrencyManager(yaml);
         service = EconomyFixtures.leaderboard(config, dataOperator, currencyDataOperator, currencyManager);
+    }
+
+    @Test
+    void scheduledRefreshDefersScansAndSkipsOverlap() throws Exception {
+        var plugin = mock(UltiEconomy.class);
+        when(plugin.getContext()).thenReturn(mock(com.ultikits.ultitools.context.SimpleContainer.class));
+        var worker = mock(TaskContext.class);
+        when(plugin.getDataOperator(PlayerAccountEntity.class)).thenReturn(dataOperator);
+        when(plugin.getDataOperator(CurrencyBalanceEntity.class)).thenReturn(currencyDataOperator);
+        when(plugin.getCurrencyManager()).thenReturn(currencyManager);
+        var scheduler = mock(Scheduler.class);
+        when(plugin.getContext().getBean(Scheduler.class)).thenReturn(scheduler);
+        when(scheduler.async()).thenReturn(worker);
+        var board = new LeaderboardService(plugin);
+        var trigger = Arrays.stream(LeaderboardService.class.getMethods())
+                .filter(method -> method.isAnnotationPresent(Scheduled.class)).findFirst().orElseThrow();
+        trigger.invoke(board);
+        trigger.invoke(board);
+        verifyNoInteractions(dataOperator, currencyDataOperator);
+        var job = ArgumentCaptor.forClass(Runnable.class);
+        verify(worker).execute(job.capture());
+        job.getValue().run();
+        verify(dataOperator).getAll();
+        verify(currencyDataOperator).getAll();
+    }
+
+    @Test
+    void nullCurrencyFallsBackBeforeAndAfterRefresh() {
+        assertThat(service.getTopPlayers(10, null)).isEmpty();
+        assertThat(service.getPlayerRank(UUID_RICH, null)).isEqualTo(-1);
+        when(dataOperator.getAll()).thenReturn(List.of(PlayerAccountEntity.builder().uuid(UUID_RICH.toString()).build()));
+        service.refreshAll();
+        assertThat(service.getTopPlayers(10, null)).isEqualTo(service.getTopPlayers(10));
+        assertThat(service.getPlayerRank(UUID_RICH, null)).isOne();
+    }
+
+    @Test
+    void failedSecondaryScanKeepsPreviousSnapshot() {
+        var first = PlayerAccountEntity.builder().uuid(UUID_RICH.toString()).build();
+        when(dataOperator.getAll()).thenReturn(List.of(first), List.of());
+        when(currencyDataOperator.getAll()).thenReturn(List.of()).thenThrow(new IllegalStateException());
+        service.refreshAll();
+        assertThatThrownBy(service::refreshAll).isInstanceOf(IllegalStateException.class);
+        assertThat(service.getPlayerRank(UUID_RICH)).isOne();
+        assertThat(service.getPlayerRank(UUID_RICH, "coins")).isOne();
     }
 
     @Nested

@@ -18,7 +18,11 @@ import com.ultikits.ultitools.interfaces.DataOperator;
 import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
 
+import com.ultikits.ultitools.scheduling.Scheduler;
+
 import java.util.List;
+import java.util.function.BiConsumer;
+import java.util.stream.Collectors;
 import java.util.UUID;
 import java.util.function.ObjDoubleConsumer;
 import java.util.function.ToDoubleFunction;
@@ -36,12 +40,14 @@ import java.util.function.ToDoubleFunction;
 public class InterestService {
 
     private UltiToolsPlugin plugin;
+    private final UltiEconomy owner;
     private EconomyService economyService;
     private EconomyConfig config;
     private DataOperator<PlayerAccountEntity> dataOperator;
     private DataOperator<CurrencyBalanceEntity> currencyDataOperator;
     private CurrencyManager currencyManager;
 
+    private final ScheduledWork payments = new ScheduledWork();
     private final Messages messages;
 
     public InterestService(UltiToolsPlugin plugin, EconomyService economyService) {
@@ -55,7 +61,8 @@ public class InterestService {
         this.config = plugin.getConfig(EconomyConfig.class);
         this.dataOperator = plugin.getDataOperator(PlayerAccountEntity.class);
         this.currencyDataOperator = plugin.getDataOperator(CurrencyBalanceEntity.class);
-        this.currencyManager = ((UltiEconomy) plugin).getCurrencyManager();
+        this.owner = (UltiEconomy) plugin;
+        this.currencyManager = owner.getCurrencyManager();
     }
 
     /**
@@ -70,10 +77,8 @@ public class InterestService {
      * cycle, so a reload never pays early and never postpones a payment. The binding is sync only,
      * and requires {@code api-version: 630} in {@code plugin.yml}.
      *
-     * <p>Runs on the main thread. A payment is a read-modify-write of every bank balance, and this
-     * module's own commands change balances on the main thread; running it there means no payment
-     * can interleave with them and lose an update. (A third-party plugin calling Vault from another
-     * thread is outside this module's control.)
+     * <p>Capture the payment terms and online recipients before dispatch. Only successful credits
+     * for those players need a server task, even when the database holds many offline accounts.
      *
      * <p>Every server that runs this task pays the full rate on every balance in its database. If
      * several servers share one database, interest must be on for exactly one of them (the load-time
@@ -84,7 +89,16 @@ public class InterestService {
         if (!config.isInterestEnabled()) {
             return;
         }
-        distributeInterest();
+        Scheduler scheduler = plugin.getContext().getBean(Scheduler.class);
+        var global = scheduler.global();
+        var terms = terms();
+        var online = Bukkit.getOnlinePlayers().stream()
+                .map(player -> player.getUniqueId().toString()).collect(Collectors.toSet());
+        payments.submit(scheduler.async(), () -> distributeInterest(terms, (uuid, notification) -> {
+            if (!owner.isUnloading() && online.contains(uuid)) {
+                global.execute(notification);
+            }
+        }));
     }
 
     /**
@@ -104,10 +118,7 @@ public class InterestService {
      *
      * <p>How a payment writes (found reviewing UltiKits/UltiEconomy#15):
      * <ul>
-     *   <li>It credits the rows {@code getAll()} returned and writes each one once. It does not look a
-     *       row up again: this runs on the main thread, and a per-row lookup by {@code uuid} (an
-     *       unindexed column) made each payment cost accounts x rows. Nothing else can change a row
-     *       between the read and the write, because both happen in the same tick on the main thread.</li>
+     *   <li>Conditional writes protect against concurrent changes after each scan.</li>
      *   <li>A payment never takes a bank balance above its cap -- {@code bank.max-balance} for the
      *       primary currency, the currency's own {@code max-bank-balance} otherwise, each only when
      *       above 0, the same caps a deposit obeys. The credit is the smallest of rate x balance,
@@ -119,23 +130,33 @@ public class InterestService {
      * </ul>
      */
     public void distributeInterest() {
+        distributeInterest(terms(), (uuid, notification) -> notification.run());
+    }
+
+    private void distributeInterest(Terms terms, BiConsumer<String, Runnable> notify) {
         // Primary currency interest
-        List<PlayerAccountEntity> accounts = dataOperator.getAll();
+        List<PlayerAccountEntity> accounts = WalletScan.read(dataOperator, owner::isUnloading);
         for (PlayerAccountEntity account : accounts) {
+            if (owner.isUnloading()) {
+                return;
+            }
             double interest = pay(dataOperator, account, PlayerAccountEntity::getCash, PlayerAccountEntity::getBank,
-                    PlayerAccountEntity::setBank, row -> creditFor(row.getBank(), config.getMaxBankBalance()));
+                    PlayerAccountEntity::setBank, row -> terms.creditFor(row.getBank(), terms.primaryCap()));
             if (interest > 0) {
-                notifyPlayer(account.getUuid(), interest);
+                notify.accept(account.getUuid(), () -> notifyPlayer(account.getUuid(), interest));
             }
         }
 
         // Per-currency interest
-        if (currencyDataOperator == null || currencyManager == null) {
+        if (owner.isUnloading() || currencyDataOperator == null || currencyManager == null) {
             return;
         }
 
-        List<CurrencyBalanceEntity> currencyBalances = currencyDataOperator.getAll();
+        List<CurrencyBalanceEntity> currencyBalances = WalletScan.read(currencyDataOperator, owner::isUnloading);
         for (CurrencyBalanceEntity balance : currencyBalances) {
+            if (owner.isUnloading()) {
+                return;
+            }
             // The primary currency is paid once, above, on the account row -- its only wallet, the
             // bank balance /bank, /money, /eco check and Vault show. A per-currency row for it is no
             // longer created (UltiKits/UltiEconomy#25); should one exist it earns nothing.
@@ -148,24 +169,26 @@ public class InterestService {
             }
             double interest = pay(currencyDataOperator, balance, CurrencyBalanceEntity::getCash,
                     CurrencyBalanceEntity::getBank, CurrencyBalanceEntity::setBank,
-                    row -> creditFor(row.getBank(), def.getMaxBankBalance()));
+                    row -> terms.creditFor(row.getBank(), def.getMaxBankBalance()));
             if (interest > 0) {
-                notifyPlayer(balance.getUuid(), interest, balance.getCurrencyId());
+                notify.accept(balance.getUuid(),
+                        () -> notifyPlayer(balance.getUuid(), interest, balance.getCurrencyId()));
             }
         }
     }
 
-    /**
-     * The interest one payment credits to a bank balance: {@link #calculateInterest(double)}, then
-     * limited to the room left under {@code maxBankBalance} when that is above 0. Zero or less means
-     * "credit nothing".
-     */
-    private double creditFor(double bankBalance, double maxBankBalance) {
-        double interest = calculateInterest(bankBalance);
-        if (maxBankBalance > 0) {
-            interest = Math.min(interest, maxBankBalance - bankBalance);
+    private Terms terms() {
+        return new Terms(config.getInterestRate(), config.getMaxInterest(), config.getMaxBankBalance());
+    }
+
+    private record Terms(double rate, double maxInterest, double primaryCap) {
+        double creditFor(double bank, double cap) {
+            double interest = bank <= 0 ? 0 : bank * rate;
+            if (maxInterest > 0) {
+                interest = Math.min(interest, maxInterest);
+            }
+            return cap > 0 ? Math.min(interest, cap - bank) : interest;
         }
-        return interest;
     }
 
     /** How many times one row's payment is attempted when another writer keeps changing the row. */
@@ -199,9 +222,13 @@ public class InterestService {
             if (interest <= 0) {
                 return 0;
             }
-            setBank.accept(current, before + interest);
             boolean written;
-            try {
+            try (var ignored = SqliteWrites.acquire(operator)) {
+                // Unload may have started while the scan or a competing transfer held us up.
+                if (owner.isUnloading()) {
+                    return 0;
+                }
+                setBank.accept(current, before + interest);
                 written = operator.updateIf(current, where("cash", readCash), where("bank", before));
             } catch (RuntimeException e) {
                 setBank.accept(current, before);
@@ -238,15 +265,7 @@ public class InterestService {
      * Visible for testing.
      */
     double calculateInterest(double bankBalance) {
-        if (bankBalance <= 0) {
-            return 0.0;
-        }
-        double interest = bankBalance * config.getInterestRate();
-        double maxInterest = config.getMaxInterest();
-        if (maxInterest > 0 && interest > maxInterest) {
-            interest = maxInterest;
-        }
-        return interest;
+        return terms().creditFor(bankBalance, -1);
     }
 
     private void notifyPlayer(String uuid, double interest) {

@@ -477,8 +477,7 @@ public final class PrimaryWalletMerge {
      * MySQL the table's primary key refuses a second server's insert of the same player's account
      * (UltiKits/UltiEconomy#39); and a plain UUID (a name-based, version 3 one), because the JSON backend
      * stores each record as {@code <id>.json} and Windows refuses a file name containing {@code :}.
-     * Accounts created anywhere else keep their random ids; nothing reads an account's id except to write
-     * that row back.
+     * Normal account creation uses this same key. Existing random ids stay unchanged.
      */
     static String createdAccountId(String uuid) {
         return UUID.nameUUIDFromBytes((CREATED_ACCOUNT_NAMESPACE + uuid).getBytes(StandardCharsets.UTF_8)).toString();
