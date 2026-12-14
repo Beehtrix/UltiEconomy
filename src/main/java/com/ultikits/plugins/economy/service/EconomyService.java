@@ -3,6 +3,7 @@ package com.ultikits.plugins.economy.service;
 import com.ultikits.plugins.economy.entity.CurrencyBalanceEntity;
 import com.ultikits.plugins.economy.entity.PlayerAccountEntity;
 
+import java.util.OptionalDouble;
 import java.util.UUID;
 
 public interface EconomyService {
@@ -40,9 +41,19 @@ public interface EconomyService {
 
     boolean addCash(UUID playerUuid, double amount);
 
+    /** Returns the resulting balance on success. Legacy implementations can only read it separately. */
+    default OptionalDouble addCashWithBalance(UUID playerUuid, double amount) {
+        return addCash(playerUuid, amount) ? OptionalDouble.of(getCash(playerUuid)) : OptionalDouble.empty();
+    }
+
     boolean addBank(UUID playerUuid, double amount);
 
     boolean takeCash(UUID playerUuid, double amount);
+
+    /** Returns the resulting balance on success. Legacy implementations can only read it separately. */
+    default OptionalDouble takeCashWithBalance(UUID playerUuid, double amount) {
+        return takeCash(playerUuid, amount) ? OptionalDouble.of(getCash(playerUuid)) : OptionalDouble.empty();
+    }
 
     boolean takeBank(UUID playerUuid, double amount);
 
@@ -119,6 +130,11 @@ public interface EconomyService {
 
     /** Whether the last change on this thread refused a non-finite amount or balance. */
     default boolean isLastChangeInvalid() {
+        return false;
+    }
+
+    /** Whether the last change on this thread would have exceeded the bank balance limit. */
+    default boolean isLastChangeBankFull() {
         return false;
     }
 }

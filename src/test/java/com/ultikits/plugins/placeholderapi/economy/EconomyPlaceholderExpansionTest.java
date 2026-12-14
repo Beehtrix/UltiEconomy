@@ -51,6 +51,22 @@ class EconomyPlaceholderExpansionTest {
         lenient().when(player.getUniqueId()).thenReturn(PLAYER_UUID);
     }
 
+    @Test
+    void rawAmountsTruncateWithoutGrouping() {
+        when(economyService.getCash(PLAYER_UUID)).thenReturn(1000.196);
+        when(economyService.getBank(PLAYER_UUID)).thenReturn(0.196);
+        when(economyService.getTotalWealth(PLAYER_UUID)).thenReturn(1000.392);
+        when(economyService.getCash(PLAYER_UUID, "gems")).thenReturn(0.196);
+        when(leaderboardService.getTopPlayers(1)).thenReturn(Collections.singletonList(
+                new LeaderboardService.LeaderboardEntry("uuid1", "RichPlayer", 1000.196)));
+
+        assertThat(expansion.onRequest(player, "cash")).isEqualTo("1000.19");
+        assertThat(expansion.onRequest(player, "bank")).isEqualTo("0.19");
+        assertThat(expansion.onRequest(player, "total")).isEqualTo("1000.39");
+        assertThat(expansion.onRequest(player, "gems_cash")).isEqualTo("0.19");
+        assertThat(expansion.onRequest(player, "top_balance_1")).isEqualTo("1000.19");
+    }
+
     @Nested
     @DisplayName("Metadata")
     class MetadataTests {

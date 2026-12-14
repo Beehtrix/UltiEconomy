@@ -1,5 +1,6 @@
 package com.ultikits.plugins.economy.service;
 
+import com.ultikits.plugins.economy.text.AmountFormat;
 import com.ultikits.plugins.economy.text.EconomyText;
 import com.ultikits.ultitools.text.Arg;
 import com.ultikits.ultitools.text.Messages;
@@ -22,9 +23,11 @@ import com.ultikits.ultitools.interfaces.DataOperator;
 import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
 
+import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.text.DecimalFormat;
 import java.util.List;
+import java.util.OptionalDouble;
 import java.util.UUID;
 import java.util.function.Supplier;
 
@@ -195,13 +198,19 @@ public class EconomyServiceImpl implements EconomyService {
 
     @Override
     public boolean addCash(UUID playerUuid, double amount) {
+        return addCashWithBalance(playerUuid, amount).isPresent();
+    }
+
+    @Override
+    public OptionalDouble addCashWithBalance(UUID playerUuid, double amount) {
         if (!beginChange(amount) || amount <= 0) {
-            return false;
+            return OptionalDouble.empty();
         }
-        return changeAccount(playerUuid, getAccount(playerUuid), a -> {
+        var written = changeAccount(playerUuid, getAccount(playerUuid), a -> {
             a.setCash(a.getCash() + amount);
             return true;
-        }) != null;
+        });
+        return written == null ? OptionalDouble.empty() : OptionalDouble.of(written.getCash());
     }
 
     @Override
@@ -217,16 +226,22 @@ public class EconomyServiceImpl implements EconomyService {
 
     @Override
     public boolean takeCash(UUID playerUuid, double amount) {
+        return takeCashWithBalance(playerUuid, amount).isPresent();
+    }
+
+    @Override
+    public OptionalDouble takeCashWithBalance(UUID playerUuid, double amount) {
         if (!beginChange(amount) || amount <= 0) {
-            return false;
+            return OptionalDouble.empty();
         }
-        return changeAccount(playerUuid, getAccount(playerUuid), a -> {
+        var written = changeAccount(playerUuid, getAccount(playerUuid), a -> {
             if (a.getCash() < amount) {
                 return false;
             }
             a.setCash(a.getCash() - amount);
             return true;
-        }) != null;
+        });
+        return written == null ? OptionalDouble.empty() : OptionalDouble.of(written.getCash());
     }
 
     @Override
@@ -262,7 +277,7 @@ public class EconomyServiceImpl implements EconomyService {
                 return 0.0;
             }
         }
-        return taxService.calculateTransactionTax(amount);
+        return exactDouble(taxService.calculateTransactionTax(BigDecimal.valueOf(amount)));
     }
 
     @Override
@@ -282,6 +297,24 @@ public class EconomyServiceImpl implements EconomyService {
         return receipt;
     }
 
+    // Check the decimal values that round-trip through storage on every conditional-write attempt.
+    private static double transferCash(double cash, double delta) {
+        return exactDouble(BigDecimal.valueOf(cash).add(BigDecimal.valueOf(delta)));
+    }
+
+    private static double exactDouble(BigDecimal expected) {
+        double updated = expected.doubleValue();
+        // Let change() classify overflow and restore the row before any write.
+        if (Double.isFinite(updated) && BigDecimal.valueOf(updated).compareTo(expected) != 0) {
+            throw new InexactTransfer();
+        }
+        return updated;
+    }
+
+    private static final class InexactTransfer extends RuntimeException {
+        private static final long serialVersionUID = 1L;
+    }
+
     private TransferReceipt transferAccounts(UUID from, UUID to, double amount) {
         PlayerAccountEntity sender = getAccount(from);
         if (sender == null || sender.getCash() < amount) {
@@ -292,21 +325,21 @@ public class EconomyServiceImpl implements EconomyService {
             return TransferReceipt.refused();
         }
         double tax = transactionTax(from, amount);
-        double received = amount - tax;
+        double received = transferCash(amount, -tax);
         // Both conditional writes belong to one storage transaction (#44). A refused credit must
         // abort the callback, not return normally and commit the debit.
         PlayerAccountEntity debited = changeAccount(from, sender, s -> {
             if (s.getCash() < amount) {
                 return false;
             }
-            s.setCash(s.getCash() - amount);
+            s.setCash(transferCash(s.getCash(), -amount));
             return true;
         });
         if (debited == null) {
             return TransferReceipt.refused();
         }
         if (!credited(() -> changeAccount(to, receiver, r -> {
-            r.setCash(r.getCash() + received);
+            r.setCash(transferCash(r.getCash(), received));
             return true;
         }), true)) {
             throw new TransferAborted();
@@ -314,12 +347,32 @@ public class EconomyServiceImpl implements EconomyService {
         return TransferReceipt.completed(received, tax);
     }
 
-    private static boolean acceptsDeposit(double updatedBank, double maxBalance) {
-        if (!Double.isFinite(updatedBank)) {
-            lastFailure.set(Failure.INVALID);
+    // Positive bank deltas deposit cash. Recheck both decimal balances on every write attempt.
+    private static <T> Change<T> bankMovement(Money<T> money, double bankDelta, double maxBalance) {
+        BigDecimal delta = BigDecimal.valueOf(bankDelta);
+        return row -> {
+            double cash = money.cash(row);
+            double bank = money.bank(row);
+            if (bankDelta > 0 ? cash < bankDelta : bank < -bankDelta) {
+                return false;
+            }
+            BigDecimal nextCash = BigDecimal.valueOf(cash).subtract(delta);
+            BigDecimal nextBank = BigDecimal.valueOf(bank).add(delta);
+            double updatedCash = nextCash.doubleValue();
+            double updatedBank = nextBank.doubleValue();
+            if (!Double.isFinite(updatedCash) || !Double.isFinite(updatedBank)
+                    || BigDecimal.valueOf(updatedCash).compareTo(nextCash) != 0
+                    || BigDecimal.valueOf(updatedBank).compareTo(nextBank) != 0) {
+                lastFailure.set(Failure.INVALID);
+                return false;
+            }
+            if (maxBalance <= 0 || updatedBank <= maxBalance) {
+                money.restore(row, updatedCash, updatedBank);
+                return true;
+            }
+            lastFailure.set(Failure.BANK_FULL);
             return false;
-        }
-        return maxBalance <= 0 || updatedBank <= maxBalance;
+        };
     }
 
     @Override
@@ -331,15 +384,8 @@ public class EconomyServiceImpl implements EconomyService {
             return false;
         }
         double maxBalance = config.getMaxBankBalance();
-        return changeAccount(playerUuid, getAccount(playerUuid), a -> {
-            double updatedBank = a.getBank() + amount;
-            if (a.getCash() < amount || !acceptsDeposit(updatedBank, maxBalance)) {
-                return false;
-            }
-            a.setCash(a.getCash() - amount);
-            a.setBank(updatedBank);
-            return true;
-        }) != null;
+        return changeAccount(playerUuid, getAccount(playerUuid),
+                bankMovement(ACCOUNT_MONEY, amount, maxBalance)) != null;
     }
 
     @Override
@@ -347,19 +393,17 @@ public class EconomyServiceImpl implements EconomyService {
         if (!beginChange(amount) || amount <= 0) {
             return false;
         }
-        return changeAccount(playerUuid, getAccount(playerUuid), a -> {
-            if (a.getBank() < amount) {
-                return false;
-            }
-            a.setBank(a.getBank() - amount);
-            a.setCash(a.getCash() + amount);
-            return true;
-        }) != null;
+        return changeAccount(playerUuid, getAccount(playerUuid),
+                bankMovement(ACCOUNT_MONEY, -amount, -1)) != null;
+    }
+
+    private String formatNumber(double amount) {
+        return decimalFormat.format(AmountFormat.truncate(amount));
     }
 
     @Override
     public String formatAmount(double amount) {
-        return config.getCurrencySymbol() + decimalFormat.format(amount);
+        return config.getCurrencySymbol() + formatNumber(amount);
     }
 
     // --- Currency-aware methods ---
@@ -586,20 +630,20 @@ public class EconomyServiceImpl implements EconomyService {
             return TransferReceipt.refused();
         }
         double tax = transactionTax(from, amount);
-        double received = amount - tax;
+        double received = transferCash(amount, -tax);
         // The same transaction boundary as the primary wallet: no compensating third write.
         CurrencyBalanceEntity debited = changeBalance(from, currencyId, sender, s -> {
             if (s.getCash() < amount) {
                 return false;
             }
-            s.setCash(s.getCash() - amount);
+            s.setCash(transferCash(s.getCash(), -amount));
             return true;
         });
         if (debited == null) {
             return TransferReceipt.refused();
         }
         if (!credited(() -> changeBalance(to, currencyId, receiver, r -> {
-            r.setCash(r.getCash() + received);
+            r.setCash(transferCash(r.getCash(), received));
             return true;
         }), false)) {
             throw new TransferAborted();
@@ -627,15 +671,8 @@ public class EconomyServiceImpl implements EconomyService {
             }
         }
         double maxBalance = def != null ? def.getMaxBankBalance() : -1;
-        return changeBalance(playerUuid, currencyId, getBalance(playerUuid, currencyId), b -> {
-            double updatedBank = b.getBank() + amount;
-            if (b.getCash() < amount || !acceptsDeposit(updatedBank, maxBalance)) {
-                return false;
-            }
-            b.setCash(b.getCash() - amount);
-            b.setBank(updatedBank);
-            return true;
-        }) != null;
+        return changeBalance(playerUuid, currencyId, getBalance(playerUuid, currencyId),
+                bankMovement(BALANCE_MONEY, amount, maxBalance)) != null;
     }
 
     @Override
@@ -647,14 +684,8 @@ public class EconomyServiceImpl implements EconomyService {
             // config.yml's bank.enabled governs the primary currency, as /withdraw <amount> applies it.
             return config.isBankEnabled() && withdrawFromBank(playerUuid, amount);
         }
-        return changeBalance(playerUuid, currencyId, getBalance(playerUuid, currencyId), b -> {
-            if (b.getBank() < amount) {
-                return false;
-            }
-            b.setBank(b.getBank() - amount);
-            b.setCash(b.getCash() + amount);
-            return true;
-        }) != null;
+        return changeBalance(playerUuid, currencyId, getBalance(playerUuid, currencyId),
+                bankMovement(BALANCE_MONEY, -amount, -1)) != null;
     }
 
     @Override
@@ -662,10 +693,10 @@ public class EconomyServiceImpl implements EconomyService {
         if (currencyManager != null) {
             CurrencyDefinition def = currencyManager.getCurrency(currencyId);
             if (def != null) {
-                return def.getSymbol() + decimalFormat.format(amount);
+                return def.getSymbol() + formatNumber(amount);
             }
         }
-        return decimalFormat.format(amount);
+        return formatNumber(amount);
     }
 
     @Override
@@ -690,7 +721,7 @@ public class EconomyServiceImpl implements EconomyService {
         return cash;
     }
 
-    private enum Failure { NONE, BUSY, INVALID }
+    private enum Failure { NONE, BUSY, INVALID, BANK_FULL }
 
     private static final ThreadLocal<Failure> lastFailure = ThreadLocal.withInitial(() -> Failure.NONE);
 
@@ -704,6 +735,11 @@ public class EconomyServiceImpl implements EconomyService {
     @Override
     public boolean isLastChangeBusy() {
         return lastFailure.get() == Failure.BUSY;
+    }
+
+    @Override
+    public boolean isLastChangeBankFull() {
+        return lastFailure.get() == Failure.BANK_FULL;
     }
 
     @Override
@@ -723,6 +759,8 @@ public class EconomyServiceImpl implements EconomyService {
             DataOperator<T> operator, Supplier<TransferReceipt> transfer) {
         try (var ignored = SqliteWrites.acquire(operator)) {
             return operator.transaction((java.util.concurrent.Callable<TransferReceipt>) transfer::get);
+        } catch (InexactTransfer inexact) {
+            return TransferReceipt.inexact();
         } catch (TransferAborted aborted) {
             return TransferReceipt.creditFailed();
         } catch (RuntimeException failure) {
@@ -746,6 +784,8 @@ public class EconomyServiceImpl implements EconomyService {
     private boolean credited(Supplier<?> credit, boolean accountRow) {
         try {
             return credit.get() != null;
+        } catch (InexactTransfer inexact) {
+            throw inexact;
         } catch (RuntimeException e) {
             lastFailure.set(Failure.NONE);
             logWriteFailed(accountRow, Text.plain(String.valueOf(e.getMessage())));

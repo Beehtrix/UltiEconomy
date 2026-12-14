@@ -4,6 +4,7 @@ import com.ultikits.plugins.economy.testsupport.EconomyFixtures;
 import com.ultikits.plugins.economy.config.EconomyConfig;
 import com.ultikits.plugins.economy.entity.CurrencyBalanceEntity;
 import com.ultikits.plugins.economy.entity.PlayerAccountEntity;
+import com.ultikits.plugins.economy.entity.TreasuryEntity;
 import com.ultikits.plugins.economy.i18n.CatalogueText;
 import com.ultikits.ultitools.abstracts.UltiToolsPlugin;
 import com.ultikits.ultitools.abstracts.data.BaseDataEntity;
@@ -35,6 +36,67 @@ class AtomicTransferTest extends com.ultikits.plugins.economy.testsupport.LiveEc
     private static final UUID FROM = UUID.fromString("00000000-0000-0000-0000-000000000001");
     private static final UUID TO = UUID.fromString("00000000-0000-0000-0000-000000000002");
     @TempDir Path directory;
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void receiverOverflowReportsInvalidAndRollsBack(boolean currency) throws Exception {
+        Fixture f = new Fixture(currency, 1e308, 1e308);
+        String id = currency ? "gems" : "coins";
+        TransferReceipt receipt = f.service.transferWithReceipt(FROM, TO, 1e308, id);
+        assertThat(receipt.isSuccess()).isFalse();
+        assertThat(f.service.isLastChangeInvalid()).isTrue();
+        assertThat(receipt.isInexact()).isFalse();
+        f.reopen();
+        f.assertCash(1e308, 1e308);
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "coins, 0, 5.40, 0.27, 5.13", "coins, 1000, 5.40, 0.27, 5.13",
+            "gems, 0, 5.40, 0.27, 5.13", "gems, 1000, 5.40, 0.27, 5.13",
+            "coins, 1000, 0.70, 0.035, 0.665", "gems, 1000, 0.70, 0.035, 0.665"
+    })
+    void taxedTransferUsesDecimalAmounts(String id, double receiver, double amount, double tax, double net)
+            throws Exception {
+        Fixture f = new Fixture("gems".equals(id), 1000, receiver);
+        TaxService taxes = new TaxService(new EconomyConfig(),
+                new SimpleJsonDataOperator<>(directory.resolve("treasury").toString(), TreasuryEntity.class));
+        f.service.setTaxService(taxes);
+        TransferReceipt receipt = f.service.transferWithReceipt(FROM, TO, amount, id);
+        assertThat(receipt.isSuccess()).isTrue();
+        assertThat(receipt.getCredited()).isEqualTo(net);
+        assertThat(receipt.getTax()).isEqualTo(tax);
+        assertThat(taxes.getTreasuryBalance(id)).isEqualTo(tax);
+        f.reopen();
+        f.assertCash(1000 - amount, receiver + net);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void exactDecimalTransferSurvivesReopening(boolean currency) throws Exception {
+        Fixture f = new Fixture(currency, 0.3, 0.1);
+        String id = currency ? "gems" : "coins";
+        assertThat(f.service.transfer(FROM, TO, 0.2, id)).isTrue();
+        f.reopen();
+        f.assertCash(0.1, 0.3);
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "false, 1e20, 0, 1", "true, 1e20, 0, 1",
+            "false, 100, 1e20, 1", "true, 100, 1e20, 1",
+            "false, 1e16, 0, 1.5", "true, 100, 1e16, 1.5"
+    })
+    void transferRequiresExactWalletChanges(boolean currency, double sender, double receiver, double amount)
+            throws Exception {
+        Fixture f = new Fixture(currency, sender, receiver);
+        assertThat(currency ? f.service.transfer(FROM, TO, amount, "gems")
+                : f.service.transfer(FROM, TO, amount)).isFalse();
+        assertThat(f.service.isLastChangeInvalid()).isFalse();
+        f.assertCash(sender, receiver);
+        f.reopen();
+        f.assertCash(sender, receiver);
+    }
 
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
@@ -98,20 +160,24 @@ class AtomicTransferTest extends com.ultikits.plugins.economy.testsupport.LiveEc
         private EconomyServiceImpl service;
 
         Fixture(boolean currency) throws Exception {
+            this(currency, 1000, 0);
+        }
+
+        Fixture(boolean currency, double sender, double receiver) throws Exception {
             this.currency = currency;
             reopen();
             accounts.transaction((Callable<Void>) () -> {
                 accounts.insert(PlayerAccountEntity.builder().uuid(FROM.toString()).playerName("Sender")
-                        .cash(1000).bank(0).build());
+                        .cash(sender).bank(0).build());
                 accounts.insert(PlayerAccountEntity.builder().uuid(TO.toString()).playerName("Receiver")
-                        .cash(0).bank(0).build());
+                        .cash(receiver).bank(0).build());
                 return null;
             });
             balances.transaction((Callable<Void>) () -> {
                 balances.insert(CurrencyBalanceEntity.builder().uuid(FROM.toString()).currencyId("gems")
-                        .cash(1000).bank(0).build());
+                        .cash(sender).bank(0).build());
                 balances.insert(CurrencyBalanceEntity.builder().uuid(TO.toString()).currencyId("gems")
-                        .cash(0).bank(0).build());
+                        .cash(receiver).bank(0).build());
                 return null;
             });
         }

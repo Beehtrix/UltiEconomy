@@ -8,6 +8,7 @@ package com.ultikits.plugins.economy.service;
 public final class TransferReceipt {
 
     private static final TransferReceipt REFUSED = new TransferReceipt(false, 0.0, 0.0, false);
+    private static final TransferReceipt INEXACT = new TransferReceipt(false, 0.0, 0.0, false);
     private static final TransferReceipt CREDIT_FAILED = new TransferReceipt(false, 0.0, 0.0, true);
 
     private final boolean success;
@@ -25,6 +26,15 @@ public final class TransferReceipt {
     /** A transfer refused before the sender's debit was written. */
     public static TransferReceipt refused() {
         return REFUSED;
+    }
+
+    static TransferReceipt inexact() {
+        return INEXACT;
+    }
+
+    /** Neither wallet changed because a balance could not represent the requested change. */
+    public boolean isInexact() {
+        return this == INEXACT;
     }
 
     /** A receiver credit failed and the wallet transaction rolled back. */

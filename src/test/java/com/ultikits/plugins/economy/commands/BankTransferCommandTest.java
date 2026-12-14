@@ -93,6 +93,17 @@ class BankTransferCommandTest {
     }
 
     @Test
+    void minimumReplyGivesAnAcceptedCentAmount(ServerMock server) {
+        module.getConfig(EconomyConfig.class).setMinDeposit(100.196);
+        send(server, "deposit 100.19");
+        message("economy.deposit.below_minimum", Arg.component("amount", Component.text("$100.20")));
+        balances(null, 750, 750);
+        send(server, "deposit 100.20");
+        message("economy.deposit.success", Arg.component("amount", Component.text("$100.20")));
+        balances(null, 649.80, 850.20);
+    }
+
+    @Test
     void rejectsBelowMinimumAndReportsConfiguredMinimum(ServerMock server) {
         send(server, "deposit 50");
         message("economy.deposit.below_minimum", Arg.component("amount", Component.text("$100.00")));
@@ -108,6 +119,33 @@ class BankTransferCommandTest {
         send(server, "deposit 1e308" + (currency.equals("coins") ? "" : " gems"));
         message("economy.error.invalid_amount");
         balances(currency, 1e308, 1e308);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"deposit, coins, 1e20, 750", "deposit, gems, 1e20, 750",
+            "deposit, coins, 750, 1e20", "deposit, gems, 750, 1e20",
+            "withdraw, coins, 750, 1e20", "withdraw, gems, 750, 1e20",
+            "withdraw, coins, 1e20, 750", "withdraw, gems, 1e20, 750",
+            "deposit, coins, 1e18, 750", "withdraw, gems, 750, 1e18"})
+    void rejectsRoundedBankMovement(String action, String currency, double cash, double bank, ServerMock server) {
+        module.getConfig(EconomyConfig.class).setMaxBankBalance(1.7e308);
+        assertThat(economy.setCash(wallet, cash, currency)).isTrue();
+        assertThat(economy.setBank(wallet, bank, currency)).isTrue();
+        send(server, action + " 101" + (currency.equals("coins") ? "" : " gems"));
+        balances(currency, cash, bank);
+        message("economy.error.invalid_amount");
+    }
+
+    @Test
+    void reportsBankLimitForDecimalSumAboveCap(ServerMock server) {
+        module.getConfig(EconomyConfig.class).setMaxBankBalance(1000);
+        assertThat(economy.setCash(wallet, 500)).isTrue();
+        assertThat(economy.setBank(wallet, 899.9300000000001)).isTrue();
+
+        send(server, "deposit 100.07");
+
+        balances(null, 500, 899.9300000000001);
+        message("economy.deposit.bank_full");
     }
 
     @Test

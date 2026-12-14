@@ -1,6 +1,7 @@
 package com.ultikits.plugins.economy.service;
 
 import com.ultikits.plugins.economy.testsupport.EconomyFixtures;
+import com.ultikits.plugins.economy.vault.VaultEconomyProvider;
 import com.ultikits.ultitools.entities.WhereCondition;
 import com.ultikits.ultitools.exceptions.ErrorCode;
 import com.ultikits.ultitools.exceptions.DataAccessException;
@@ -13,6 +14,7 @@ import com.ultikits.ultitools.abstracts.UltiToolsPlugin;
 import com.ultikits.ultitools.interfaces.DataOperator;
 import com.ultikits.ultitools.interfaces.Query;
 import com.ultikits.ultitools.interfaces.impl.logger.PluginLogger;
+import org.bukkit.OfflinePlayer;
 import org.bukkit.configuration.file.YamlConfiguration;
 import org.junit.jupiter.api.*;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -20,6 +22,7 @@ import org.mockito.*;
 import org.mockito.junit.jupiter.MockitoExtension;
 
 import java.io.StringReader;
+import java.math.BigDecimal;
 import java.util.*;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -113,6 +116,50 @@ class EconomyServiceImplTest extends com.ultikits.plugins.economy.testsupport.Li
                 .cash(cash)
                 .bank(bank)
                 .build();
+    }
+
+    @Test
+    void displayNeverPromisesUnavailableCash() {
+        config.setCurrencySymbol("$");
+        for (double cash : new double[]{0.30 - 0.10, 0.196}) {
+            var account = makeAccount(PLAYER_UUID, "Steve", cash, 0);
+            mockQueryReturns(PLAYER_UUID, account);
+            assertThat(service.formatAmount(cash)).isEqualTo("$0.19");
+            assertThat(service.formatAmount(cash, "gems")).isEqualTo("G0.19");
+            assertThat(service.formatAmount(cash, "unknown")).isEqualTo("0.19");
+            assertThat(service.takeCash(PLAYER_UUID, 0.20)).isFalse();
+            assertThat(service.takeCash(PLAYER_UUID, 0.19)).isTrue();
+            assertThat(account.getCash()).isEqualTo(cash - 0.19);
+        }
+        assertThat(service.formatAmount(0.29)).isEqualTo("$0.29");
+    }
+
+    @Test
+    void vaultWithdrawalReturnsWrittenBalanceWithoutRereading() {
+        assertVaultChange(false, 80);
+    }
+
+    @Test
+    void vaultDepositReturnsWrittenBalanceWithoutRereading() {
+        assertVaultChange(true, 120);
+    }
+
+    private void assertVaultChange(boolean deposit, double expected) {
+        var account = makeAccount(PLAYER_UUID, "Steve", 100, 0);
+        mockQueryReturns(PLAYER_UUID, account);
+        when(query.list()).thenReturn(List.of(account)).thenThrow(
+                new DataAccessException(ErrorCode.DATA_OPERATION_FAILED, "Read after write"));
+        var player = mock(OfflinePlayer.class);
+        when(player.getUniqueId()).thenReturn(PLAYER_UUID);
+        var vault = new VaultEconomyProvider(service, config, plugin);
+
+        var result = deposit ? vault.depositPlayer(player, 20) : vault.withdrawPlayer(player, 20);
+
+        assertThat(result.transactionSuccess()).isTrue();
+        assertThat(result.balance).isEqualTo(expected);
+        assertThat(account.getCash()).isEqualTo(expected);
+        verify(dataOperator).updateIf(eq(account), any(WhereCondition[].class));
+        verify(query).list();
     }
 
     @Nested
@@ -500,7 +547,7 @@ class EconomyServiceImplTest extends com.ultikits.plugins.economy.testsupport.Li
         @DisplayName("transfer applies transaction tax when TaxService present")
         void transferWithTax() throws Exception {
             TaxService taxService = mock(TaxService.class);
-            when(taxService.calculateTransactionTax(100.0)).thenReturn(5.0);
+            when(taxService.calculateTransactionTax(BigDecimal.valueOf(100.0))).thenReturn(BigDecimal.valueOf(5));
             service.setTaxService(taxService);
 
             PlayerAccountEntity sender = makeAccount(PLAYER_UUID, "Steve", 1000, 0);
@@ -525,7 +572,7 @@ class EconomyServiceImplTest extends com.ultikits.plugins.economy.testsupport.Li
         @DisplayName("transfer with currency applies transaction tax")
         void transferWithCurrencyTax() throws Exception {
             TaxService taxService = mock(TaxService.class);
-            when(taxService.calculateTransactionTax(200.0)).thenReturn(10.0);
+            when(taxService.calculateTransactionTax(BigDecimal.valueOf(200.0))).thenReturn(BigDecimal.valueOf(10));
             service.setTaxService(taxService);
 
             CurrencyBalanceEntity sender = CurrencyBalanceEntity.builder()
@@ -605,7 +652,7 @@ class EconomyServiceImplTest extends com.ultikits.plugins.economy.testsupport.Li
         @DisplayName("transfer still succeeds when the tax treasury deposit itself fails")
         void transferIgnoresTaxDepositFailure() throws Exception {
             TaxService taxService = mock(TaxService.class);
-            when(taxService.calculateTransactionTax(100.0)).thenReturn(5.0);
+            when(taxService.calculateTransactionTax(BigDecimal.valueOf(100.0))).thenReturn(BigDecimal.valueOf(5));
             doThrow(new IllegalAccessException("treasury closed")).when(taxService).depositToTreasury(anyDouble(), anyString());
             service.setTaxService(taxService);
 
@@ -709,7 +756,7 @@ class EconomyServiceImplTest extends com.ultikits.plugins.economy.testsupport.Li
         @DisplayName("transfer with currencyId still succeeds when the tax treasury deposit itself fails")
         void transferWithCurrencyIgnoresTaxDepositFailure() throws Exception {
             TaxService taxService = mock(TaxService.class);
-            when(taxService.calculateTransactionTax(200.0)).thenReturn(10.0);
+            when(taxService.calculateTransactionTax(BigDecimal.valueOf(200.0))).thenReturn(BigDecimal.valueOf(10));
             doThrow(new IllegalAccessException("treasury closed")).when(taxService).depositToTreasury(anyDouble(), anyString());
             service.setTaxService(taxService);
 

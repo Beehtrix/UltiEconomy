@@ -3,8 +3,12 @@ package com.ultikits.plugins.economy.service;
 import com.ultikits.plugins.economy.config.EconomyConfig;
 import com.ultikits.plugins.economy.entity.TreasuryEntity;
 import com.ultikits.ultitools.entities.WhereCondition;
+import com.ultikits.ultitools.exceptions.DataAccessException;
+import com.ultikits.ultitools.exceptions.ErrorCode;
+import com.ultikits.ultitools.interfaces.Cached;
 import com.ultikits.ultitools.interfaces.DataOperator;
 
+import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.UUID;
@@ -27,10 +31,18 @@ public class TaxService {
      * {@code /ul reload} that changes either one applies to the next transfer (UltiKits/UltiEconomy#16).
      */
     public double calculateTransactionTax(double amount) {
-        if (!config.isTaxEnabled() || !config.isTransactionTaxEnabled()) {
-            return 0.0;
+        if (!Double.isFinite(amount)) {
+            return config.isTaxEnabled() && config.isTransactionTaxEnabled()
+                    ? amount * config.getTransactionTaxRate() : 0.0;
         }
-        return amount * config.getTransactionTaxRate();
+        return calculateTransactionTax(BigDecimal.valueOf(amount)).doubleValue();
+    }
+
+    BigDecimal calculateTransactionTax(BigDecimal amount) {
+        if (!config.isTaxEnabled() || !config.isTransactionTaxEnabled()) {
+            return BigDecimal.ZERO;
+        }
+        return amount.multiply(BigDecimal.valueOf(config.getTransactionTaxRate()));
     }
 
     /** How many times one treasury change is attempted when another writer keeps changing the row. */
@@ -66,19 +78,38 @@ public class TaxService {
         if (!Double.isFinite(amount)) {
             return false;
         }
+        if (!(treasuryDataOperator instanceof Cached)) {
+            return deposit(amount, currencyId);
+        }
+        // Keep JSON row creation and the balance update in the same transaction.
+        try {
+            return treasuryDataOperator.transaction(() -> deposit(amount, currencyId));
+        } catch (IllegalAccessException | RuntimeException failure) {
+            throw failure;
+        } catch (Exception failure) {
+            throw new DataAccessException(ErrorCode.TRANSACTION_FAILED, "Treasury deposit failed", failure);
+        }
+    }
+
+    private boolean deposit(double amount, String currencyId) throws IllegalAccessException {
         for (int attempt = 1; attempt <= MAX_WRITE_ATTEMPTS; attempt++) {
             List<TreasuryEntity> results = treasuryDataOperator.query()
                     .where("currency_id").eq(currencyId)
                     .list();
-            if (results.isEmpty()) {
+            TreasuryEntity existing;
+            if (!results.isEmpty()) {
+                existing = results.get(0);
+            } else {
+                // A joined JSON transaction may not lock on read. Insert zero to acquire the write
+                // lock, then read the winning row because JSON silently ignores duplicate keys.
+                boolean cached = treasuryDataOperator instanceof Cached;
                 TreasuryEntity entity = TreasuryEntity.builder()
                         .currencyId(currencyId)
-                        .balance(amount)
+                        .balance(cached ? 0 : amount)
                         .build();
                 entity.setId(treasuryId(currencyId));
                 try {
                     treasuryDataOperator.insert(entity);
-                    return true;
                 } catch (RuntimeException e) {
                     // The primary key refused it: another server created this currency's row first.
                     if (treasuryDataOperator.getById(entity.getId()) == null) {
@@ -86,8 +117,11 @@ public class TaxService {
                     }
                     continue;
                 }
+                if (!cached) {
+                    return true;
+                }
+                existing = treasuryDataOperator.getById(entity.getId());
             }
-            TreasuryEntity existing = results.get(0);
             double read = existing.getBalance();
             double balance = read + amount;
             if (!Double.isFinite(balance)) {
